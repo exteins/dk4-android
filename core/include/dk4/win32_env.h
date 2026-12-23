@@ -267,8 +267,31 @@ public:
     uint32_t d3d3_vtable = 0;
     uint32_t d3ddev3_vtable = 0;
     uint32_t d3dvp3_vtable = 0;
+    uint32_t d3dtex2_vtable = 0;
     uint32_t di_vtable = 0;
     uint32_t did_vtable = 0;
+
+    struct D3DViewportState {
+        uint32_t x = 0, y = 0, w = 640, h = 480;
+        float clip_x = -1.0f, clip_y = 1.0f, clip_w = 2.0f, clip_h = 2.0f;
+        float min_z = 0.0f, max_z = 1.0f;
+    };
+    struct D3DTextureObj {
+        uint32_t surface_obj = 0;
+        int ref_count = 1;
+    };
+    uint32_t d3d_render_target = 0;
+    uint32_t d3d_cur_viewport = 0;
+    uint32_t d3d_tex_surface[8] = {0};
+    bool d3d_colorkey_enable = false;
+    bool d3d_alpha_blend_enable = false;
+    uint32_t d3d_src_blend = 2;
+    uint32_t d3d_dst_blend = 1;
+    float d3d_mat_world[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    float d3d_mat_view[16]  = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    float d3d_mat_proj[16]  = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    std::unordered_map<uint32_t, D3DViewportState> d3d_viewports;
+    std::unordered_map<uint32_t, D3DTextureObj> d3d_textures;
 
     int display_width = 800;
     int display_height = 600;

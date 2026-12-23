@@ -76,8 +76,8 @@ public:
     std::string fault_msg;
 
     void setHleCallback(HleCallback cb) { hle_cb_ = std::move(cb); }
-    void addEipHook(uint32_t addr, EipHook hook) { eip_hooks_[addr] = std::move(hook); }
-    void removeEipHook(uint32_t addr) { eip_hooks_.erase(addr); }
+    void addEipHook(uint32_t addr, EipHook hook);
+    void removeEipHook(uint32_t addr);
 
     // Execute up to max_insns instructions, stopping early on yield, halt, or fault.
     uint32_t run(uint32_t max_insns);
@@ -85,45 +85,130 @@ public:
     // Execute a single instruction (or HLE stub if eip is in HLE region).
     bool step();
 
-    // Call a guest stdcall function synchronously (for WndProc, DllMain, Enum callbacks, etc.)
+    // Call a guest stdcall / thiscall / cdecl function synchronously
     uint32_t callGuestStdcall(uint32_t func_addr, const std::vector<uint32_t>& args, uint32_t max_insns = 5000000);
+    uint32_t callGuestThiscall(uint32_t func_addr, uint32_t this_ecx, const std::vector<uint32_t>& args, uint32_t max_insns = 5000000);
     uint32_t callGuestCdecl(uint32_t func_addr, const std::vector<uint32_t>& args, uint32_t max_insns = 5000000);
 
     // Stack helpers
-    void push32(uint32_t v);
-    uint32_t pop32();
-    uint32_t arg(uint32_t index) const; // [ESP + 4 + index*4] at function entry (before popping retaddr)
+    inline void push32(uint32_t v) { regs[ESP] -= 4; w32(regs[ESP], v); }
+    inline uint32_t pop32() { uint32_t v = r32(regs[ESP]); regs[ESP] += 4; return v; }
+    inline uint32_t arg(uint32_t index) const { return mem_.read32(regs[ESP] + 4u + index * 4u); }
 
     // Return from HLE stub: sets EAX, pops retaddr into EIP, pops arg_bytes for stdcall (0 for cdecl)
-    void hleReturn(uint32_t ret_val, uint32_t arg_bytes);
+    inline void hleReturn(uint32_t ret_val, uint32_t arg_bytes) {
+        regs[EAX] = ret_val;
+        uint32_t ret_addr = pop32();
+        regs[ESP] += arg_bytes;
+        eip = ret_addr;
+    }
 
     void raiseFault(const std::string& msg);
 
 private:
+    struct HookEntry {
+        uint32_t addr;
+        EipHook fn;
+    };
+
     GuestMemory& mem_;
+    uint8_t* ram_ = nullptr;
     HleCallback hle_cb_;
-    std::unordered_map<uint32_t, EipHook> eip_hooks_;
+    std::vector<HookEntry> eip_hooks_;
+    uint64_t hook_bloom_ = 0;
+
+    void rebuildHookBloom();
+    bool checkEipHook();
+    void faultMem(const char* op, uint32_t addr);
 
     // Register accessors
-    uint8_t getReg8(uint8_t r) const;
-    void setReg8(uint8_t r, uint8_t v);
-    uint16_t getReg16(uint8_t r) const;
-    void setReg16(uint8_t r, uint16_t v);
+    inline uint8_t getReg8(uint8_t r) const {
+        return (r < 4) ? static_cast<uint8_t>(regs[r] & 0xFFu)
+                       : static_cast<uint8_t>((regs[r - 4] >> 8) & 0xFFu);
+    }
+    inline void setReg8(uint8_t r, uint8_t v) {
+        if (r < 4) regs[r] = (regs[r] & 0xFFFFFF00u) | v;
+        else regs[r - 4] = (regs[r - 4] & 0xFFFF00FFu) | (static_cast<uint32_t>(v) << 8);
+    }
+    inline uint16_t getReg16(uint8_t r) const { return static_cast<uint16_t>(regs[r] & 0xFFFFu); }
+    inline void setReg16(uint8_t r, uint16_t v) { regs[r] = (regs[r] & 0xFFFF0000u) | v; }
 
-    // Instruction fetch helpers
-    uint8_t fetch8();
-    uint16_t fetch16();
-    uint32_t fetch32();
+    // Instruction fetch helpers (inline fast-path against cached flat RAM)
+    inline uint8_t fetch8() {
+        uint32_t p = eip;
+        if (__builtin_expect(p >= GUEST_NULL_GUARD && p < GUEST_RAM_SIZE, 1)) {
+            eip = p + 1;
+            return ram_[p];
+        }
+        faultMem("Fetch8", p);
+        return 0;
+    }
+    inline uint16_t fetch16() {
+        uint32_t p = eip;
+        if (__builtin_expect(p >= GUEST_NULL_GUARD && p + 2 <= GUEST_RAM_SIZE, 1)) {
+            eip = p + 2;
+            uint16_t v; std::memcpy(&v, ram_ + p, 2);
+            return v;
+        }
+        faultMem("Fetch16", p);
+        return 0;
+    }
+    inline uint32_t fetch32() {
+        uint32_t p = eip;
+        if (__builtin_expect(p >= GUEST_NULL_GUARD && p + 4 <= GUEST_RAM_SIZE, 1)) {
+            eip = p + 4;
+            uint32_t v; std::memcpy(&v, ram_ + p, 4);
+            return v;
+        }
+        faultMem("Fetch32", p);
+        return 0;
+    }
 
-    // Memory access with fault checking
-    uint8_t r8(uint32_t addr);
-    uint16_t r16(uint32_t addr);
-    uint32_t r32(uint32_t addr);
-    uint64_t r64(uint32_t addr);
-    void w8(uint32_t addr, uint8_t v);
-    void w16(uint32_t addr, uint16_t v);
-    void w32(uint32_t addr, uint32_t v);
-    void w64(uint32_t addr, uint64_t v);
+    // Memory access with inline fast-path
+    inline uint8_t r8(uint32_t addr) {
+        if (__builtin_expect(addr >= GUEST_NULL_GUARD && addr < GUEST_RAM_SIZE, 1)) return ram_[addr];
+        faultMem("Read8", addr); return 0;
+    }
+    inline uint16_t r16(uint32_t addr) {
+        if (__builtin_expect(addr >= GUEST_NULL_GUARD && addr + 2 <= GUEST_RAM_SIZE, 1)) {
+            uint16_t v; std::memcpy(&v, ram_ + addr, 2); return v;
+        }
+        faultMem("Read16", addr); return 0;
+    }
+    inline uint32_t r32(uint32_t addr) {
+        if (__builtin_expect(addr >= GUEST_NULL_GUARD && addr + 4 <= GUEST_RAM_SIZE, 1)) {
+            uint32_t v; std::memcpy(&v, ram_ + addr, 4); return v;
+        }
+        faultMem("Read32", addr); return 0;
+    }
+    inline uint64_t r64(uint32_t addr) {
+        if (__builtin_expect(addr >= GUEST_NULL_GUARD && addr + 8 <= GUEST_RAM_SIZE, 1)) {
+            uint64_t v; std::memcpy(&v, ram_ + addr, 8); return v;
+        }
+        faultMem("Read64", addr); return 0;
+    }
+    inline void w8(uint32_t addr, uint8_t v) {
+        if (__builtin_expect(addr >= GUEST_NULL_GUARD && addr < GUEST_RAM_SIZE, 1)) { ram_[addr] = v; return; }
+        faultMem("Write8", addr);
+    }
+    inline void w16(uint32_t addr, uint16_t v) {
+        if (__builtin_expect(addr >= GUEST_NULL_GUARD && addr + 2 <= GUEST_RAM_SIZE, 1)) {
+            std::memcpy(ram_ + addr, &v, 2); return;
+        }
+        faultMem("Write16", addr);
+    }
+    inline void w32(uint32_t addr, uint32_t v) {
+        if (__builtin_expect(addr >= GUEST_NULL_GUARD && addr + 4 <= GUEST_RAM_SIZE, 1)) {
+            std::memcpy(ram_ + addr, &v, 4); return;
+        }
+        faultMem("Write32", addr);
+    }
+    inline void w64(uint32_t addr, uint64_t v) {
+        if (__builtin_expect(addr >= GUEST_NULL_GUARD && addr + 8 <= GUEST_RAM_SIZE, 1)) {
+            std::memcpy(ram_ + addr, &v, 8); return;
+        }
+        faultMem("Write64", addr);
+    }
 
     // ModR/M decoding
     struct ModRM {

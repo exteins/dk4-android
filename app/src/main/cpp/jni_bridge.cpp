@@ -4,7 +4,10 @@
 #include "dk4/runner.h"
 #include "aaudio_output.h"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 
@@ -12,10 +15,126 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "DK4", __VA_ARGS__)
 
 namespace {
+
+struct InputEvent {
+    enum Type { MOUSE_MOVE, MOUSE_BTN, KEY } type;
+    int a = 0;
+    int b = 0;
+};
+
 std::mutex g_mutex;
 std::unique_ptr<dk4::Dk4Runner> g_runner;
 dk4::AAudioOutput g_audio;
+
+std::mutex g_input_mutex;
+std::deque<InputEvent> g_input_queue;
+
+std::atomic<int> g_fb_w{640};
+std::atomic<int> g_fb_h{480};
+std::atomic<int> g_speed_mult{1};
+std::atomic<int> g_sfx_gain_x1000{1000};
+
+// Tap-hold state (owned exclusively by g_mutex holder)
+uint64_t g_btn_down_frame[2] = {0, 0};
+uint32_t g_btn_down_steps[2] = {0, 0};
+bool g_btn_pending_up[2] = {false, false};
+uint64_t g_key_down_frame[256] = {0};
+uint32_t g_key_down_steps[256] = {0};
+bool g_key_pending_up[256] = {false};
+
+void resetInputState() {
+    {
+        std::lock_guard<std::mutex> ilk(g_input_mutex);
+        g_input_queue.clear();
+    }
+    for (int i = 0; i < 2; ++i) {
+        g_btn_down_frame[i] = 0;
+        g_btn_down_steps[i] = 0;
+        g_btn_pending_up[i] = false;
+    }
+    std::memset(g_key_down_frame, 0, sizeof(g_key_down_frame));
+    std::memset(g_key_down_steps, 0, sizeof(g_key_down_steps));
+    std::memset(g_key_pending_up, 0, sizeof(g_key_pending_up));
 }
+
+void drainInputEvents(dk4::Dk4Runner& runner, uint64_t cur_frame) {
+    // 1) Release deferred button/key UP events once at least 2 frames (or 3 slices) elapsed
+    for (int b = 0; b < 2; ++b) {
+        if (g_btn_pending_up[b] && (cur_frame >= g_btn_down_frame[b] + 2 || g_btn_down_steps[b] >= 3)) {
+            g_btn_pending_up[b] = false;
+            runner.sendMouseButton(b, false);
+        }
+    }
+    for (int k = 0; k < 256; ++k) {
+        if (g_key_pending_up[k] && (cur_frame >= g_key_down_frame[k] + 2 || g_key_down_steps[k] >= 3)) {
+            g_key_pending_up[k] = false;
+            runner.sendKey(static_cast<uint8_t>(k), false);
+        }
+    }
+
+    // 2) Swap queued UI events out quickly without holding g_input_mutex during guest updates
+    std::deque<InputEvent> local;
+    {
+        std::lock_guard<std::mutex> ilk(g_input_mutex);
+        local.swap(g_input_queue);
+    }
+
+    for (const auto& ev : local) {
+        if (ev.type == InputEvent::MOUSE_MOVE) {
+            runner.sendMouseMove(ev.a, ev.b);
+        } else if (ev.type == InputEvent::MOUSE_BTN) {
+            int b = ev.a;
+            bool down = (ev.b != 0);
+            if (b < 0 || b > 1) continue;
+            if (down) {
+                if (g_btn_pending_up[b]) {
+                    g_btn_pending_up[b] = false;
+                    runner.sendMouseButton(b, false);
+                }
+                runner.sendMouseButton(b, true);
+                g_btn_down_frame[b] = cur_frame;
+                g_btn_down_steps[b] = 0;
+            } else {
+                if (cur_frame >= g_btn_down_frame[b] + 2 || g_btn_down_steps[b] >= 3) {
+                    g_btn_pending_up[b] = false;
+                    runner.sendMouseButton(b, false);
+                } else {
+                    g_btn_pending_up[b] = true;
+                }
+            }
+        } else if (ev.type == InputEvent::KEY) {
+            int k = ev.a & 0xFF;
+            bool down = (ev.b != 0);
+            if (down) {
+                if (g_key_pending_up[k]) {
+                    g_key_pending_up[k] = false;
+                    runner.sendKey(static_cast<uint8_t>(k), false);
+                }
+                runner.sendKey(static_cast<uint8_t>(k), true);
+                g_key_down_frame[k] = cur_frame;
+                g_key_down_steps[k] = 0;
+            } else {
+                if (cur_frame >= g_key_down_frame[k] + 2 || g_key_down_steps[k] >= 3) {
+                    g_key_pending_up[k] = false;
+                    runner.sendKey(static_cast<uint8_t>(k), false);
+                } else {
+                    g_key_pending_up[k] = true;
+                }
+            }
+        }
+    }
+}
+
+void tickPendingHoldSteps() {
+    for (int b = 0; b < 2; ++b) {
+        if (g_btn_pending_up[b]) g_btn_down_steps[b]++;
+    }
+    for (int k = 0; k < 256; ++k) {
+        if (g_key_pending_up[k]) g_key_down_steps[k]++;
+    }
+}
+
+} // namespace
 
 extern "C" {
 
@@ -23,6 +142,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeLoadGame(JNIEnv* env, jobject, jstring jGameDir) {
     std::lock_guard<std::mutex> lk(g_mutex);
     g_audio.stop();
+    resetInputState();
     const char* dir = env->GetStringUTFChars(jGameDir, nullptr);
     g_runner = std::make_unique<dk4::Dk4Runner>();
     bool ok = g_runner->loadGame(dir ? dir : "");
@@ -30,6 +150,8 @@ Java_com_exteins_dk4_NativeBridge_nativeLoadGame(JNIEnv* env, jobject, jstring j
         LOGE("loadGame failed: %s", g_runner->lastError().c_str());
     } else {
         LOGI("Loaded DH4PK.exe from %s", dir ? dir : "");
+        g_fb_w.store(g_runner->env().fbWidth(), std::memory_order_relaxed);
+        g_fb_h.store(g_runner->env().fbHeight(), std::memory_order_relaxed);
         g_audio.start(&g_runner->env().audio_mixer);
     }
     if (dir) env->ReleaseStringUTFChars(jGameDir, dir);
@@ -51,25 +173,63 @@ Java_com_exteins_dk4_NativeBridge_nativeLoadFont(JNIEnv* env, jobject, jbyteArra
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+// Returns: 0 = faulted/exited, 1 = running (no new frame yet), 2 = new frame presented
+JNIEXPORT jint JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeStepFrameTimed(JNIEnv*, jobject, jint budgetMs) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return 0;
+
+    g_runner->env().speed_mult = g_speed_mult.load(std::memory_order_relaxed);
+    g_runner->env().audio_mixer.setMasterSfxGain(
+        static_cast<float>(g_sfx_gain_x1000.load(std::memory_order_relaxed)) * 0.001f);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const int budget = std::clamp(static_cast<int>(budgetMs), 4, 50);
+    const uint64_t start_frame = g_runner->env().frameCounter();
+
+    while (true) {
+        drainInputEvents(*g_runner, g_runner->env().frameCounter());
+        g_runner->stepFrame(1500000);
+        tickPendingHoldSteps();
+
+        g_fb_w.store(g_runner->env().fbWidth(), std::memory_order_relaxed);
+        g_fb_h.store(g_runner->env().fbHeight(), std::memory_order_relaxed);
+
+        auto st = g_runner->stats();
+        if (st.faulted || st.exited) return 0;
+
+        if (g_runner->env().frameCounter() != start_frame) {
+            return 2;
+        }
+        auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        if (elapsed_ms >= budget) {
+            return 1;
+        }
+    }
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeStepFrame(JNIEnv*, jobject, jint maxInsns) {
     std::lock_guard<std::mutex> lk(g_mutex);
     if (!g_runner) return JNI_FALSE;
+    drainInputEvents(*g_runner, g_runner->env().frameCounter());
     g_runner->stepFrame(static_cast<uint32_t>(maxInsns > 0 ? maxInsns : 2000000));
+    tickPendingHoldSteps();
+    g_fb_w.store(g_runner->env().fbWidth(), std::memory_order_relaxed);
+    g_fb_h.store(g_runner->env().fbHeight(), std::memory_order_relaxed);
     auto st = g_runner->stats();
     return (!st.faulted && !st.exited) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeGetFbWidth(JNIEnv*, jobject) {
-    std::lock_guard<std::mutex> lk(g_mutex);
-    return g_runner ? g_runner->env().fbWidth() : 640;
+    return g_fb_w.load(std::memory_order_relaxed);
 }
 
 JNIEXPORT jint JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeGetFbHeight(JNIEnv*, jobject) {
-    std::lock_guard<std::mutex> lk(g_mutex);
-    return g_runner ? g_runner->env().fbHeight() : 480;
+    return g_fb_h.load(std::memory_order_relaxed);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -85,20 +245,17 @@ Java_com_exteins_dk4_NativeBridge_nativeBlitToBitmap(JNIEnv* env, jobject, jobje
     if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
 
     const auto& fb = g_runner->env().fbArgb();
-    int fw = g_runner->env().fbWidth();
-    int fh = g_runner->env().fbHeight();
-    int copy_w = std::min(static_cast<int>(info.width), fw);
-    int copy_h = std::min(static_cast<int>(info.height), fh);
+    const int fw = g_runner->env().fbWidth();
+    const int fh = g_runner->env().fbHeight();
+    const int copy_w = std::min(static_cast<int>(info.width), fw);
+    const int copy_h = std::min(static_cast<int>(info.height), fh);
 
     for (int y = 0; y < copy_h; ++y) {
         auto* dst = reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(pixels) + y * info.stride);
         const uint32_t* src = fb.data() + y * fw;
         for (int x = 0; x < copy_w; ++x) {
             uint32_t argb = src[x];
-            uint32_t r = (argb >> 16) & 0xFF;
-            uint32_t g = (argb >> 8) & 0xFF;
-            uint32_t b = argb & 0xFF;
-            dst[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
+            dst[x] = 0xFF000000u | ((argb & 0x000000FFu) << 16) | (argb & 0x0000FF00u) | ((argb >> 16) & 0x000000FFu);
         }
     }
 
@@ -108,26 +265,30 @@ Java_com_exteins_dk4_NativeBridge_nativeBlitToBitmap(JNIEnv* env, jobject, jobje
 
 JNIEXPORT void JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeMouseMove(JNIEnv*, jobject, jint x, jint y) {
-    std::lock_guard<std::mutex> lk(g_mutex);
-    if (g_runner) g_runner->sendMouseMove(x, y);
+    std::lock_guard<std::mutex> ilk(g_input_mutex);
+    if (!g_input_queue.empty() && g_input_queue.back().type == InputEvent::MOUSE_MOVE) {
+        g_input_queue.back().a = static_cast<int>(x);
+        g_input_queue.back().b = static_cast<int>(y);
+    } else {
+        g_input_queue.push_back({InputEvent::MOUSE_MOVE, static_cast<int>(x), static_cast<int>(y)});
+    }
 }
 
 JNIEXPORT void JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeMouseButton(JNIEnv*, jobject, jint button, jboolean down) {
-    std::lock_guard<std::mutex> lk(g_mutex);
-    if (g_runner) g_runner->sendMouseButton(button, down == JNI_TRUE);
+    std::lock_guard<std::mutex> ilk(g_input_mutex);
+    g_input_queue.push_back({InputEvent::MOUSE_BTN, static_cast<int>(button), down == JNI_TRUE ? 1 : 0});
 }
 
 JNIEXPORT void JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeKey(JNIEnv*, jobject, jint vk, jboolean down) {
-    std::lock_guard<std::mutex> lk(g_mutex);
-    if (g_runner) g_runner->sendKey(static_cast<uint8_t>(vk & 0xFF), down == JNI_TRUE);
+    std::lock_guard<std::mutex> ilk(g_input_mutex);
+    g_input_queue.push_back({InputEvent::KEY, static_cast<int>(vk & 0xFF), down == JNI_TRUE ? 1 : 0});
 }
 
 JNIEXPORT void JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeSetSpeedMult(JNIEnv*, jobject, jint mult) {
-    std::lock_guard<std::mutex> lk(g_mutex);
-    if (g_runner) g_runner->env().speed_mult = std::clamp(static_cast<int>(mult), 1, 4);
+    g_speed_mult.store(std::clamp(static_cast<int>(mult), 1, 4), std::memory_order_relaxed);
 }
 
 JNIEXPORT void JNICALL
@@ -137,8 +298,8 @@ Java_com_exteins_dk4_NativeBridge_nativeSetAudioPaused(JNIEnv*, jobject, jboolea
 
 JNIEXPORT void JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeSetSfxVolume(JNIEnv*, jobject, jfloat gain) {
-    std::lock_guard<std::mutex> lk(g_mutex);
-    if (g_runner) g_runner->env().audio_mixer.setMasterSfxGain(gain);
+    int g = std::clamp(static_cast<int>(gain * 1000.0f), 0, 2000);
+    g_sfx_gain_x1000.store(g, std::memory_order_relaxed);
 }
 
 // Encodes BgmCommand as (action << 16) | (track & 0xFFFF), or 0 if queue empty.

@@ -57,6 +57,19 @@ void Win32Env::reset() {
     surfaces.clear();
     palettes.clear();
     clippers.clear();
+    d3d_viewports.clear();
+    d3d_textures.clear();
+    d3d_render_target = 0;
+    d3d_cur_viewport = 0;
+    std::memset(d3d_tex_surface, 0, sizeof(d3d_tex_surface));
+    d3d_colorkey_enable = false;
+    d3d_alpha_blend_enable = false;
+    d3d_src_blend = 2;
+    d3d_dst_blend = 1;
+    static constexpr float kIdent[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    std::memcpy(d3d_mat_world, kIdent, sizeof(kIdent));
+    std::memcpy(d3d_mat_view,  kIdent, sizeof(kIdent));
+    std::memcpy(d3d_mat_proj,  kIdent, sizeof(kIdent));
     primary_surface = 0;
     active_palette = 0;
     next_com_id = 1;
@@ -477,20 +490,22 @@ void Win32Env::presentSurface(const DDrawSurface& surf) {
             }
         } else if (surf.bpp == 16) {
             const uint16_t* r16 = reinterpret_cast<const uint16_t*>(row);
-            bool is555 = (surf.g_mask == 0x03E0u);
-            for (int x = 0; x < surf.width; ++x) {
-                uint16_t p = r16[x];
-                uint32_t r, g, b;
-                if (is555) {
-                    r = ((p >> 10) & 0x1F) * 255 / 31;
-                    g = ((p >> 5) & 0x1F) * 255 / 31;
-                    b = (p & 0x1F) * 255 / 31;
-                } else {
-                    r = ((p >> 11) & 0x1F) * 255 / 31;
-                    g = ((p >> 5) & 0x3F) * 255 / 63;
-                    b = (p & 0x1F) * 255 / 31;
+            if (surf.g_mask == 0x03E0u) {
+                for (int x = 0; x < surf.width; ++x) {
+                    uint32_t p = r16[x];
+                    uint32_t r = (p >> 10) & 0x1Fu; r = (r << 3) | (r >> 2);
+                    uint32_t g = (p >> 5) & 0x1Fu;  g = (g << 3) | (g >> 2);
+                    uint32_t b = p & 0x1Fu;         b = (b << 3) | (b >> 2);
+                    dst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
                 }
-                dst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+            } else {
+                for (int x = 0; x < surf.width; ++x) {
+                    uint32_t p = r16[x];
+                    uint32_t r = (p >> 11) & 0x1Fu; r = (r << 3) | (r >> 2);
+                    uint32_t g = (p >> 5) & 0x3Fu;  g = (g << 2) | (g >> 4);
+                    uint32_t b = p & 0x1Fu;         b = (b << 3) | (b >> 2);
+                    dst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+                }
             }
         } else if (surf.bpp == 24) {
             for (int x = 0; x < surf.width; ++x) {

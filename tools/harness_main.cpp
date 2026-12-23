@@ -1,8 +1,10 @@
 #include "dk4/runner.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct ScriptEvent {
@@ -72,6 +74,14 @@ int main(int argc, char** argv) {
                 uint32_t vk = static_cast<uint32_t>(std::strtoul(spec.substr(sep + 1).c_str(), nullptr, 0));
                 events.push_back({ScriptEvent::KEY, f, 0, 0, static_cast<uint8_t>(vk), "", false});
             }
+        } else if (a == "--spam-click" && i + 1 < argc) {
+            std::string spec = argv[++i];
+            unsigned long long f0 = 0, f1 = 0, stp = 20; int x = 0, y = 0;
+            if (std::sscanf(spec.c_str(), "%llu:%llu:%llu:%d:%d", &f0, &f1, &stp, &x, &y) == 5 && stp > 0) {
+                for (unsigned long long f = f0; f <= f1; f += stp) {
+                    events.push_back({ScriptEvent::CLICK_L, f, x, y, 0, "", false});
+                }
+            }
         } else if (a == "--dump-at" && i + 1 < argc) {
             std::string spec = argv[++i];
             auto sep = spec.find(':');
@@ -114,6 +124,8 @@ int main(int argc, char** argv) {
     int hold_key_steps = 0;
     uint8_t held_vk = 0;
 
+    std::unordered_map<uint32_t, uint32_t> hot_eips;
+
     for (int s = 0; s < max_steps; ++s) {
         // Release held inputs after hold duration
         if (hold_l_steps > 0 && --hold_l_steps == 0) runner.sendMouseButton(0, false);
@@ -152,7 +164,11 @@ int main(int argc, char** argv) {
             }
         }
 
+        uint64_t before_insns = runner.cpu().insn_count;
         runner.stepFrame(insns_per_step);
+        if (runner.cpu().insn_count - before_insns >= insns_per_step / 2) {
+            hot_eips[runner.cpu().eip & ~0xFu]++;
+        }
         auto st = runner.stats();
 
         if (st.reached_winmain && !reported_winmain) {
@@ -203,6 +219,15 @@ int main(int argc, char** argv) {
                 st.reached_winmain ? "YES" : "NO",
                 st.faulted ? "YES" : "NO",
                 st.exited ? "YES" : "NO");
+
+    if (!hot_eips.empty()) {
+        std::vector<std::pair<uint32_t, uint32_t>> sorted(hot_eips.begin(), hot_eips.end());
+        std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        std::printf("[HOT EIPs (heavy steps)]\n");
+        for (size_t i = 0; i < sorted.size() && i < 15; ++i) {
+            std::printf("  0x%08X  x%u\n", sorted[i].first, sorted[i].second);
+        }
+    }
 
     if (!runner.env().unimplCounts().empty()) {
         std::printf("[UNIMPL APIs]\n");

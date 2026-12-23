@@ -15,6 +15,7 @@ object NativeBridge {
     external fun nativeLoadGame(gameDir: String): Boolean
     external fun nativeLoadFont(fontBytes: ByteArray): Boolean
     external fun nativeStepFrame(maxInsns: Int): Boolean
+    external fun nativeStepFrameTimed(budgetMs: Int): Int
     external fun nativeGetFbWidth(): Int
     external fun nativeGetFbHeight(): Int
     external fun nativeBlitToBitmap(bitmap: Bitmap): Boolean

@@ -42,15 +42,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
+    private val forceRedraw = AtomicBoolean(true)
     private var gameThread: Thread? = null
 
     private var gameBitmap: Bitmap? = null
     private val drawPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val dstRect = RectF()
     private val srcRect = Rect()
+    @Volatile private var drawLeft = 0f
+    @Volatile private var drawTop = 0f
+    @Volatile private var drawWidth = 0f
+    @Volatile private var drawHeight = 0f
 
     private var gameDir: File? = null
-    private var speedMult = 1
+    @Volatile private var speedMult = 1
     private var bgmMuted = false
     private var mediaPlayer: MediaPlayer? = null
     private var currentBgmTrack = -1
@@ -260,21 +265,33 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun runGameLoop() {
+        var lastPresentNs = System.nanoTime()
         while (running.get()) {
             if (paused.get()) {
                 Thread.sleep(30)
+                lastPresentNs = System.nanoTime()
                 continue
             }
-            val ok = NativeBridge.nativeStepFrame(2000000)
+            val status = NativeBridge.nativeStepFrameTimed(14)
             pollBgmCommands()
-            renderFrame()
-            if (!ok) {
+            if (status == 0) {
                 val fault = NativeBridge.nativeGetFault()
                 runOnUiThread {
                     statusLabel.visibility = View.VISIBLE
                     statusLabel.text = if (fault.isNotEmpty()) "Fault: $fault" else "게임이 종료되었습니다"
                 }
                 break
+            }
+            if (status == 2 || forceRedraw.getAndSet(false)) {
+                renderFrame()
+                val mult = speedMult.coerceIn(1, 4)
+                val targetNs = 16_666_667L / mult
+                val nowNs = System.nanoTime()
+                val remainMs = (targetNs - (nowNs - lastPresentNs)) / 1_000_000L
+                if (remainMs > 1L) {
+                    Thread.sleep(remainMs.coerceAtMost(16L))
+                }
+                lastPresentNs = System.nanoTime()
             }
         }
     }
@@ -350,6 +367,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val drawH = fh * scale
             val left = (cw - drawW) * 0.5f
             val top = (ch - drawH) * 0.5f
+            drawLeft = left
+            drawTop = top
+            drawWidth = drawW
+            drawHeight = drawH
             srcRect.set(0, 0, fw, fh)
             dstRect.set(left, top, left + drawW, top + drawH)
             canvas.drawBitmap(bmp, srcRect, dstRect, drawPaint)
@@ -359,11 +380,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun handleTouch(ev: MotionEvent): Boolean {
-        if (dstRect.width() <= 1f || dstRect.height() <= 1f) return false
-        val fw = NativeBridge.nativeGetFbWidth()
-        val fh = NativeBridge.nativeGetFbHeight()
-        val gx = (((ev.x - dstRect.left) / dstRect.width()) * fw).toInt().coerceIn(0, fw - 1)
-        val gy = (((ev.y - dstRect.top) / dstRect.height()) * fh).toInt().coerceIn(0, fh - 1)
+        val dw = drawWidth
+        val dh = drawHeight
+        if (dw <= 1f || dh <= 1f) return false
+        val fw = NativeBridge.nativeGetFbWidth().coerceAtLeast(1)
+        val fh = NativeBridge.nativeGetFbHeight().coerceAtLeast(1)
+        val gx = (((ev.x - drawLeft) / dw) * fw).toInt().coerceIn(0, fw - 1)
+        val gy = (((ev.y - drawTop) / dh) * fh).toInt().coerceIn(0, fh - 1)
 
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -406,6 +429,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         super.onResume()
         hideSystemUi()
         paused.set(false)
+        forceRedraw.set(true)
         NativeBridge.nativeSetAudioPaused(false)
         if (!bgmMuted) mediaPlayer?.start()
     }
@@ -417,7 +441,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         super.onDestroy()
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {}
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        forceRedraw.set(true)
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        forceRedraw.set(true)
+    }
+
     override fun surfaceDestroyed(holder: SurfaceHolder) {}
 }

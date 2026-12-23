@@ -416,7 +416,8 @@ void Win32Env::registerKernelApis() {
         if (fit != files.end() && fit->second.fp) {
             long cur = std::ftell(fit->second.fp);
             std::fseek(fit->second.fp, static_cast<long>(off_lo), SEEK_SET);
-            std::fread(mem.ptr(p, sz), 1, sz, fit->second.fp);
+            size_t nread = std::fread(mem.ptr(p, sz), 1, sz, fit->second.fp);
+            (void)nread;
             std::fseek(fit->second.fp, cur, SEEK_SET);
         }
         mapped_views[p] = MappedViewObj{p, sz, hmap};

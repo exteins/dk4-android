@@ -1,5 +1,6 @@
 #include "dk4/win32_env.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -41,7 +42,42 @@ constexpr uint32_t DDPF_RGB             = 0x00000040u;
 constexpr uint32_t DDBLT_COLORFILL      = 0x00000400u;
 constexpr uint32_t DDBLT_KEYSRC         = 0x00008000u;
 constexpr uint32_t DDBLT_KEYSRCOVERRIDE = 0x00010000u;
-constexpr uint32_t DDBLTFAST_SRCCOLORKEY = 0x00000010u;
+constexpr uint32_t DDBLTFAST_SRCCOLORKEY  = 0x00000001u;
+constexpr uint32_t DDBLTFAST_DESTCOLORKEY = 0x00000002u;
+constexpr uint32_t DDBLTFAST_WAIT         = 0x00000010u;
+
+inline float readF32(GuestMemory& mem, uint32_t addr) {
+    uint32_t u = mem.read32(addr);
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+
+inline void writeF32(GuestMemory& mem, uint32_t addr, float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    mem.write32(addr, u);
+}
+
+void matMul4x4(const float a[16], const float b[16], float out[16]) {
+    float r[16];
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            r[row * 4 + col] =
+                a[row * 4 + 0] * b[0 * 4 + col] +
+                a[row * 4 + 1] * b[1 * 4 + col] +
+                a[row * 4 + 2] * b[2 * 4 + col] +
+                a[row * 4 + 3] * b[3 * 4 + col];
+        }
+    }
+    std::memcpy(out, r, sizeof(r));
+}
+
+struct TLVert {
+    float sx, sy, sz, rhw;
+    uint32_t color;
+    float tu, tv;
+};
 
 void writePixelFormat(GuestMemory& mem, uint32_t pf_ptr, int bpp, uint32_t rm, uint32_t gm, uint32_t bm) {
     mem.write32(pf_ptr + 0, 32);
@@ -95,11 +131,16 @@ uint32_t Win32Env::pixelToArgb(const DDrawSurface& s, uint32_t raw) const {
         uint32_t g = raw & 0xFF;
         return 0xFF000000u | (g << 16) | (g << 8) | g;
     } else if (s.bpp == 16) {
-        bool is555 = (s.g_mask == 0x03E0u);
-        uint32_t r = is555 ? (((raw >> 10) & 0x1F) * 255 / 31) : (((raw >> 11) & 0x1F) * 255 / 31);
-        uint32_t g = is555 ? (((raw >> 5) & 0x1F) * 255 / 31)  : (((raw >> 5) & 0x3F) * 255 / 63);
-        uint32_t b = (raw & 0x1F) * 255 / 31;
-        return 0xFF000000u | (r << 16) | (g << 8) | b;
+        if (s.g_mask == 0x03E0u) {
+            uint32_t r5 = (raw >> 10) & 0x1Fu;
+            uint32_t g5 = (raw >> 5) & 0x1Fu;
+            uint32_t b5 = raw & 0x1Fu;
+            return 0xFF000000u | (((r5 << 3) | (r5 >> 2)) << 16) | (((g5 << 3) | (g5 >> 2)) << 8) | ((b5 << 3) | (b5 >> 2));
+        }
+        uint32_t r5 = (raw >> 11) & 0x1Fu;
+        uint32_t g6 = (raw >> 5) & 0x3Fu;
+        uint32_t b5 = raw & 0x1Fu;
+        return 0xFF000000u | (((r5 << 3) | (r5 >> 2)) << 16) | (((g6 << 2) | (g6 >> 4)) << 8) | ((b5 << 3) | (b5 >> 2));
     }
     return 0xFF000000u | (raw & 0x00FFFFFFu);
 }
@@ -194,6 +235,44 @@ void Win32Env::blitSurface(DDrawSurface& dst, int dx, int dy, int dw, int dh,
             }
             return;
         }
+    }
+
+    // Fast path: scaled 16bpp -> 16bpp (heavily used by 256-strip ocean perspective renderer)
+    if (dst.bpp == 16 && src.bpp == 16) {
+        int y0 = (dy < 0) ? -dy : 0;
+        int y1 = (dy + dh > dst.height) ? (dst.height - dy) : dh;
+        int x0 = (dx < 0) ? -dx : 0;
+        int x1 = (dx + dw > dst.width) ? (dst.width - dx) : dw;
+        if (x0 >= x1 || y0 >= y1) return;
+
+        uint64_t step_x = (static_cast<uint64_t>(sw) << 16) / static_cast<uint64_t>(dw);
+        uint64_t start_u = (static_cast<uint64_t>(sx) << 16) + static_cast<uint64_t>(x0) * step_x;
+        uint32_t max_cx = static_cast<uint32_t>(src.width - 1);
+
+        for (int y = y0; y < y1; ++y) {
+            int cy = sy + (y * sh) / dh;
+            if (cy < 0 || cy >= src.height) continue;
+            const uint16_t* srow = reinterpret_cast<const uint16_t*>(sbase + cy * src.pitch);
+            uint16_t* drow = reinterpret_cast<uint16_t*>(dbase + (dy + y) * dst.pitch) + dx;
+            uint64_t u = start_u;
+            if (!use_src_ckey) {
+                for (int x = x0; x < x1; ++x) {
+                    uint32_t cx = static_cast<uint32_t>(u >> 16);
+                    if (cx <= max_cx) drow[x] = srow[cx];
+                    u += step_x;
+                }
+            } else {
+                for (int x = x0; x < x1; ++x) {
+                    uint32_t cx = static_cast<uint32_t>(u >> 16);
+                    if (cx <= max_cx) {
+                        uint16_t p = srow[cx];
+                        if (p < ckey_lo || p > ckey_hi) drow[x] = p;
+                    }
+                    u += step_x;
+                }
+            }
+        }
+        return;
     }
 
     // General scaled / cross-bpp blit
@@ -328,10 +407,13 @@ void Win32Env::initComVtables() {
     uint32_t dds_qi = registerComStub("IDDSurface::QueryInterface", [this](X86Cpu& c) {
         uint32_t obj = c.arg(0), riid = c.arg(1), ppv = c.arg(2);
         uint32_t d1 = riid ? mem.read32(riid) : 0;
-        // Reject Direct3D texture interfaces if 3dRendering=0, accept Surface interfaces
-        if (d1 == 0x2CDCD9E0u || d1 == 0x93281502u) { // IDirect3DTexture / 2
-            if (ppv) mem.write32(ppv, 0);
-            c.hleReturn(DDERR_NOINTERFACE, 12);
+        if (d1 == 0x2CDCD9E0u || d1 == 0x93281502u) { // IDirect3DTexture / IDirect3DTexture2
+            uint32_t tex_obj = createComObject(d3dtex2_vtable, next_com_id++);
+            d3d_textures[tex_obj] = {obj, 1};
+            auto sit = surfaces.find(obj);
+            if (sit != surfaces.end()) sit->second.ref_count++;
+            if (ppv) mem.write32(ppv, tex_obj);
+            c.hleReturn(DD_OK, 12);
             return;
         }
         if (ppv) mem.write32(ppv, obj);
@@ -349,6 +431,10 @@ void Win32Env::initComVtables() {
             if (--it->second.ref_count <= 0) {
                 if (it->second.guest_pixels) mem.free(it->second.guest_pixels);
                 if (primary_surface == obj) primary_surface = 0;
+                if (d3d_render_target == obj) d3d_render_target = 0;
+                for (int i = 0; i < 8; ++i) {
+                    if (d3d_tex_surface[i] == obj) d3d_tex_surface[i] = 0;
+                }
                 surfaces.erase(it);
                 mem.free(obj);
                 c.hleReturn(0, 4);
@@ -824,21 +910,509 @@ void Win32Env::initComVtables() {
     dd_vtable_7 = dd_vtable_2;
 
     // =========================================================================
-    // IDirect3DViewport3, IDirect3DDevice3, IDirect3D3 minimal stubs (for 2D fallback init)
+    // IDirect3DTexture2, IDirect3DViewport3, IDirect3DDevice3, IDirect3D3 HLE
     // =========================================================================
     auto d3dOk = [&](const char* name, uint32_t arg_bytes) {
         return registerComStub(name, [arg_bytes](X86Cpu& c) { c.hleReturn(DD_OK, arg_bytes); });
     };
+
+    // --- IDirect3DTexture2 vtable (6 slots) ---
+    uint32_t d3dtex_qi = registerComStub("ID3DTex2::QI", [this](X86Cpu& c) {
+        if (c.arg(2)) mem.write32(c.arg(2), c.arg(0));
+        c.hleReturn(DD_OK, 12);
+    });
+    uint32_t d3dtex_addref = registerComStub("ID3DTex2::AddRef", [this](X86Cpu& c) {
+        auto it = d3d_textures.find(c.arg(0));
+        int rc = (it != d3d_textures.end()) ? ++it->second.ref_count : 1;
+        c.hleReturn(static_cast<uint32_t>(rc), 4);
+    });
+    uint32_t d3dtex_rel = registerComStub("ID3DTex2::Release", [this](X86Cpu& c) {
+        uint32_t obj = c.arg(0);
+        auto it = d3d_textures.find(obj);
+        if (it != d3d_textures.end()) {
+            if (--it->second.ref_count <= 0) {
+                uint32_t surf_obj = it->second.surface_obj;
+                d3d_textures.erase(it);
+                mem.free(obj);
+                auto sit = surfaces.find(surf_obj);
+                if (sit != surfaces.end() && --sit->second.ref_count <= 0) {
+                    if (sit->second.guest_pixels) mem.free(sit->second.guest_pixels);
+                    if (primary_surface == surf_obj) primary_surface = 0;
+                    if (d3d_render_target == surf_obj) d3d_render_target = 0;
+                    for (int i = 0; i < 8; ++i) {
+                        if (d3d_tex_surface[i] == surf_obj) d3d_tex_surface[i] = 0;
+                    }
+                    surfaces.erase(sit);
+                    mem.free(surf_obj);
+                }
+                c.hleReturn(0, 4);
+                return;
+            }
+            c.hleReturn(static_cast<uint32_t>(it->second.ref_count), 4);
+            return;
+        }
+        c.hleReturn(0, 4);
+    });
+    uint32_t d3dtex_gethandle = registerComStub("ID3DTex2::GetHandle", [this](X86Cpu& c) {
+        if (c.arg(2)) mem.write32(c.arg(2), c.arg(0));
+        c.hleReturn(DD_OK, 12);
+    });
+    uint32_t d3dtex_load = registerComStub("ID3DTex2::Load", [this](X86Cpu& c) {
+        uint32_t dst_t = c.arg(0), src_t = c.arg(1);
+        auto dit = d3d_textures.find(dst_t);
+        auto sit = d3d_textures.find(src_t);
+        if (dit != d3d_textures.end() && sit != d3d_textures.end()) {
+            auto ds = surfaces.find(dit->second.surface_obj);
+            auto ss = surfaces.find(sit->second.surface_obj);
+            if (ds != surfaces.end() && ss != surfaces.end()) {
+                blitSurface(ds->second, 0, 0, ds->second.width, ds->second.height,
+                            ss->second, 0, 0, ss->second.width, ss->second.height, false, 0, 0);
+                ds->second.palette_obj = ss->second.palette_obj;
+                ds->second.has_src_ckey = ss->second.has_src_ckey;
+                ds->second.src_ckey_low = ss->second.src_ckey_low;
+                ds->second.src_ckey_high = ss->second.src_ckey_high;
+            }
+        }
+        c.hleReturn(DD_OK, 8);
+    });
+    d3dtex2_vtable = allocVtable({
+        d3dtex_qi, d3dtex_addref, d3dtex_rel, d3dtex_gethandle,
+        d3dOk("ID3DTex2::PaletteChanged", 12), d3dtex_load
+    });
+
+    // --- IDirect3DViewport3 vtable (21 slots) ---
+    uint32_t d3dvp_setvp = registerComStub("ID3DVP3::SetVP", [this](X86Cpu& c) {
+        uint32_t obj = c.arg(0), ptr = c.arg(1);
+        if (ptr) {
+            D3DViewportState vp;
+            vp.x = mem.read32(ptr + 0x04);
+            vp.y = mem.read32(ptr + 0x08);
+            vp.w = mem.read32(ptr + 0x0C);
+            vp.h = mem.read32(ptr + 0x10);
+            float max_x = readF32(mem, ptr + 0x1C);
+            float max_y = readF32(mem, ptr + 0x20);
+            if (max_x <= 0.0f) max_x = 1.0f;
+            if (max_y <= 0.0f) max_y = 1.0f;
+            vp.clip_x = -max_x; vp.clip_y = max_y;
+            vp.clip_w = 2.0f * max_x; vp.clip_h = 2.0f * max_y;
+            vp.min_z = readF32(mem, ptr + 0x24);
+            vp.max_z = readF32(mem, ptr + 0x28);
+            d3d_viewports[obj] = vp;
+            if (!d3d_cur_viewport) d3d_cur_viewport = obj;
+        }
+        c.hleReturn(DD_OK, 8);
+    });
+    uint32_t d3dvp_getvp = registerComStub("ID3DVP3::GetVP", [this](X86Cpu& c) {
+        uint32_t obj = c.arg(0), ptr = c.arg(1);
+        if (ptr) {
+            const D3DViewportState& vp = d3d_viewports[obj];
+            mem.write32(ptr + 0x04, vp.x);
+            mem.write32(ptr + 0x08, vp.y);
+            mem.write32(ptr + 0x0C, vp.w);
+            mem.write32(ptr + 0x10, vp.h);
+            writeF32(mem, ptr + 0x14, vp.w * 0.5f);
+            writeF32(mem, ptr + 0x18, vp.h * 0.5f);
+            writeF32(mem, ptr + 0x1C, vp.clip_w * 0.5f);
+            writeF32(mem, ptr + 0x20, vp.clip_h * 0.5f);
+            writeF32(mem, ptr + 0x24, vp.min_z);
+            writeF32(mem, ptr + 0x28, vp.max_z);
+        }
+        c.hleReturn(DD_OK, 8);
+    });
+    uint32_t d3dvp_setvp2 = registerComStub("ID3DVP3::SetVP2", [this](X86Cpu& c) {
+        uint32_t obj = c.arg(0), ptr = c.arg(1);
+        if (ptr) {
+            D3DViewportState vp;
+            vp.x = mem.read32(ptr + 0x04);
+            vp.y = mem.read32(ptr + 0x08);
+            vp.w = mem.read32(ptr + 0x0C);
+            vp.h = mem.read32(ptr + 0x10);
+            vp.clip_x = readF32(mem, ptr + 0x14);
+            vp.clip_y = readF32(mem, ptr + 0x18);
+            vp.clip_w = readF32(mem, ptr + 0x1C);
+            vp.clip_h = readF32(mem, ptr + 0x20);
+            vp.min_z  = readF32(mem, ptr + 0x24);
+            vp.max_z  = readF32(mem, ptr + 0x28);
+            d3d_viewports[obj] = vp;
+            if (!d3d_cur_viewport) d3d_cur_viewport = obj;
+        }
+        c.hleReturn(DD_OK, 8);
+    });
+    uint32_t d3dvp_getvp2 = registerComStub("ID3DVP3::GetVP2", [this](X86Cpu& c) {
+        uint32_t obj = c.arg(0), ptr = c.arg(1);
+        if (ptr) {
+            const D3DViewportState& vp = d3d_viewports[obj];
+            mem.write32(ptr + 0x04, vp.x);
+            mem.write32(ptr + 0x08, vp.y);
+            mem.write32(ptr + 0x0C, vp.w);
+            mem.write32(ptr + 0x10, vp.h);
+            writeF32(mem, ptr + 0x14, vp.clip_x);
+            writeF32(mem, ptr + 0x18, vp.clip_y);
+            writeF32(mem, ptr + 0x1C, vp.clip_w);
+            writeF32(mem, ptr + 0x20, vp.clip_h);
+            writeF32(mem, ptr + 0x24, vp.min_z);
+            writeF32(mem, ptr + 0x28, vp.max_z);
+        }
+        c.hleReturn(DD_OK, 8);
+    });
+    uint32_t d3dvp_transform = registerComStub("ID3DVP3::Transform", [this](X86Cpu& c) {
+        uint32_t obj = c.arg(0);
+        uint32_t count = c.arg(1);
+        uint32_t lpData = c.arg(2);
+        uint32_t flags = c.arg(3);
+        uint32_t lpOffScreen = c.arg(4);
+        if (!lpData || count == 0) {
+            if (lpOffScreen) mem.write32(lpOffScreen, 0);
+            c.hleReturn(DD_OK, 20);
+            return;
+        }
+        uint32_t lpIn      = mem.read32(lpData + 0x04);
+        uint32_t dwInSize  = mem.read32(lpData + 0x08);
+        uint32_t lpOut     = mem.read32(lpData + 0x0C);
+        uint32_t dwOutSize = mem.read32(lpData + 0x10);
+        uint32_t lpHOut    = mem.read32(lpData + 0x14);
+
+        float wv[16], m[16];
+        matMul4x4(d3d_mat_world, d3d_mat_view, wv);
+        matMul4x4(wv, d3d_mat_proj, m);
+
+        D3DViewportState vp;
+        auto vpit = d3d_viewports.find(obj);
+        if (vpit != d3d_viewports.end()) vp = vpit->second;
+
+        float scale_x = (vp.clip_w != 0.0f) ? (static_cast<float>(vp.w) / vp.clip_w) : (static_cast<float>(vp.w) * 0.5f);
+        float scale_y = (vp.clip_h != 0.0f) ? (static_cast<float>(vp.h) / vp.clip_h) : (static_cast<float>(vp.h) * 0.5f);
+        float z_range = vp.max_z - vp.min_z;
+        if (z_range == 0.0f) z_range = 1.0f;
+
+        bool clipped = (flags & 1u) != 0; // D3DTRANSFORM_CLIPPED
+        uint32_t clip_union = 0;
+        uint32_t clip_inter = 0xFFFFFFFFu;
+        uint32_t extra_bytes = (dwInSize > 16 && dwOutSize > 16) ? std::min(dwInSize, dwOutSize) - 16 : 0;
+
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t in_p  = lpIn  + i * dwInSize;
+            uint32_t out_p = lpOut + i * dwOutSize;
+            float x = readF32(mem, in_p + 0);
+            float y = readF32(mem, in_p + 4);
+            float z = readF32(mem, in_p + 8);
+
+            float cx = x * m[0] + y * m[4] + z * m[8]  + m[12];
+            float cy = x * m[1] + y * m[5] + z * m[9]  + m[13];
+            float cz = x * m[2] + y * m[6] + z * m[10] + m[14];
+            float cw = x * m[3] + y * m[7] + z * m[11] + m[15];
+
+            uint32_t cf = 0;
+            if (clipped) {
+                float lx = vp.clip_x * cw;
+                float rx = (vp.clip_x + vp.clip_w) * cw;
+                float ty = vp.clip_y * cw;
+                float by = (vp.clip_y - vp.clip_h) * cw;
+                if (cx < lx) cf |= 0x01u; // D3DCLIP_LEFT
+                if (cx > rx) cf |= 0x02u; // D3DCLIP_RIGHT
+                if (cy > ty) cf |= 0x04u; // D3DCLIP_TOP
+                if (cy < by) cf |= 0x08u; // D3DCLIP_BOTTOM
+                if (cz < vp.min_z * cw) cf |= 0x10u; // D3DCLIP_FRONT
+                if (cz > vp.max_z * cw) cf |= 0x20u; // D3DCLIP_BACK
+                clip_union |= cf;
+                clip_inter &= cf;
+                if (lpHOut) {
+                    uint32_t hp = lpHOut + i * 16;
+                    mem.write32(hp + 0, cf);
+                    writeF32(mem, hp + 4, cx);
+                    writeF32(mem, hp + 8, cy);
+                    writeF32(mem, hp + 12, cz);
+                }
+            }
+
+            float rhw = (std::fabs(cw) > 1e-12f) ? (1.0f / cw) : 1.0f;
+            float nx = cx * rhw;
+            float ny = cy * rhw;
+            float nz = cz * rhw;
+            float sx = static_cast<float>(vp.x) + (nx - vp.clip_x) * scale_x;
+            float sy = static_cast<float>(vp.y) + (vp.clip_y - ny) * scale_y;
+            float sz = (nz - vp.min_z) / z_range;
+
+            writeF32(mem, out_p + 0, sx);
+            writeF32(mem, out_p + 4, sy);
+            writeF32(mem, out_p + 8, sz);
+            writeF32(mem, out_p + 12, rhw);
+
+            if (extra_bytes > 0) {
+                const uint8_t* sp = mem.ptr(in_p + 16, extra_bytes);
+                uint8_t* dp = mem.ptr(out_p + 16, extra_bytes);
+                if (sp && dp) std::memcpy(dp, sp, extra_bytes);
+            }
+        }
+        if (clipped) {
+            mem.write32(lpData + 0x1C, clip_inter);
+            mem.write32(lpData + 0x20, clip_union);
+            if (lpOffScreen) mem.write32(lpOffScreen, clip_inter);
+        } else {
+            if (lpOffScreen) mem.write32(lpOffScreen, 0);
+        }
+        c.hleReturn(DD_OK, 20);
+    });
+    uint32_t d3dvp_clear2 = registerComStub("ID3DVP3::Clear2", [this](X86Cpu& c) {
+        uint32_t count = c.arg(1), lpRects = c.arg(2), flags = c.arg(3), color = c.arg(4);
+        if ((flags & 1u) && lpRects && count > 0) { // D3DCLEAR_TARGET
+            uint32_t rt = d3d_render_target;
+            if (!rt && primary_surface) {
+                auto pit = surfaces.find(primary_surface);
+                if (pit != surfaces.end()) rt = pit->second.attached_back ? pit->second.attached_back : primary_surface;
+            }
+            auto dit = surfaces.find(rt);
+            if (dit != surfaces.end()) {
+                uint32_t px = argbToPixel(dit->second, color);
+                for (uint32_t i = 0; i < count; ++i) {
+                    int x1 = static_cast<int32_t>(mem.read32(lpRects + i * 16 + 0));
+                    int y1 = static_cast<int32_t>(mem.read32(lpRects + i * 16 + 4));
+                    int x2 = static_cast<int32_t>(mem.read32(lpRects + i * 16 + 8));
+                    int y2 = static_cast<int32_t>(mem.read32(lpRects + i * 16 + 12));
+                    fillSurfaceRect(dit->second, x1, y1, x2 - x1, y2 - y1, px);
+                }
+            }
+        }
+        c.hleReturn(DD_OK, 28);
+    });
     d3dvp3_vtable = allocVtable({
         d3dOk("ID3DVP3::QI", 12), d3dOk("ID3DVP3::AddRef", 4), d3dOk("ID3DVP3::Rel", 4),
-        d3dOk("ID3DVP3::Init", 8), d3dOk("ID3DVP3::GetVP", 8), d3dOk("ID3DVP3::SetVP", 8),
-        d3dOk("ID3DVP3::Transform", 20), d3dOk("ID3DVP3::LightElem", 12),
+        d3dOk("ID3DVP3::Init", 8), d3dvp_getvp, d3dvp_setvp,
+        d3dvp_transform, d3dOk("ID3DVP3::LightElem", 12),
         d3dOk("ID3DVP3::SetBg", 8), d3dOk("ID3DVP3::GetBg", 12),
         d3dOk("ID3DVP3::SetBgD", 8), d3dOk("ID3DVP3::GetBgD", 12), d3dOk("ID3DVP3::Clear", 16),
         d3dOk("ID3DVP3::AddLight", 8), d3dOk("ID3DVP3::DelLight", 8), d3dOk("ID3DVP3::NextLight", 16),
-        d3dOk("ID3DVP3::GetVP2", 8), d3dOk("ID3DVP3::SetVP2", 8),
-        d3dOk("ID3DVP3::SetBgD2", 8), d3dOk("ID3DVP3::GetBgD2", 12), d3dOk("ID3DVP3::Clear2", 28)
+        d3dvp_getvp2, d3dvp_setvp2,
+        d3dOk("ID3DVP3::SetBgD2", 8), d3dOk("ID3DVP3::GetBgD2", 12), d3dvp_clear2
     });
+
+    // --- IDirect3DDevice3 vtable (41 slots) ---
+    auto drawD3DPrimitives = [this](uint32_t prim_type, uint32_t fvf, uint32_t lpVerts, uint32_t vert_count,
+                                    uint32_t lpIndices, uint32_t idx_count) {
+        if (!lpVerts || vert_count < 3) return;
+        uint32_t rt = d3d_render_target;
+        if (!rt && primary_surface) {
+            auto pit = surfaces.find(primary_surface);
+            if (pit != surfaces.end()) rt = pit->second.attached_back ? pit->second.attached_back : primary_surface;
+        }
+        auto dit = surfaces.find(rt);
+        if (dit == surfaces.end() || !dit->second.guest_pixels) return;
+        DDrawSurface& dst = dit->second;
+        uint8_t* dbase = mem.ptr(dst.guest_pixels, dst.pixel_buf_size);
+        if (!dbase) return;
+
+        // Determine clip rect from current viewport
+        int clip_x0 = 0, clip_y0 = 0, clip_x1 = dst.width, clip_y1 = dst.height;
+        auto vpit = d3d_viewports.find(d3d_cur_viewport);
+        if (vpit != d3d_viewports.end() && vpit->second.w > 0 && vpit->second.h > 0) {
+            clip_x0 = std::max(0, static_cast<int>(vpit->second.x));
+            clip_y0 = std::max(0, static_cast<int>(vpit->second.y));
+            clip_x1 = std::min(dst.width, static_cast<int>(vpit->second.x + vpit->second.w));
+            clip_y1 = std::min(dst.height, static_cast<int>(vpit->second.y + vpit->second.h));
+        }
+        if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) return;
+
+        // Compute FVF stride & offsets
+        uint32_t pos_mask = fvf & 0x0Eu;
+        bool is_tl = (pos_mask == 0x04u); // D3DFVF_XYZRHW
+        uint32_t off = is_tl ? 16u : 12u;
+        if (fvf & 0x10u) off += 12u; // NORMAL
+        int off_diffuse = -1;
+        if (fvf & 0x40u) { off_diffuse = static_cast<int>(off); off += 4u; }
+        if (fvf & 0x80u) off += 4u; // SPECULAR
+        uint32_t tex_cnt = (fvf >> 8) & 0x0Fu;
+        int off_uv = (tex_cnt > 0) ? static_cast<int>(off) : -1;
+        uint32_t stride = off + tex_cnt * 8u;
+        if (stride < 12) return;
+
+        // If untransformed (XYZ), build combined WVP matrix + viewport
+        float wvp[16] = {};
+        D3DViewportState vp;
+        float vp_sx = 1.0f, vp_sy = 1.0f;
+        if (!is_tl) {
+            float wv[16];
+            matMul4x4(d3d_mat_world, d3d_mat_view, wv);
+            matMul4x4(wv, d3d_mat_proj, wvp);
+            if (vpit != d3d_viewports.end()) vp = vpit->second;
+            vp_sx = (vp.clip_w != 0.0f) ? (static_cast<float>(vp.w) / vp.clip_w) : (static_cast<float>(vp.w) * 0.5f);
+            vp_sy = (vp.clip_h != 0.0f) ? (static_cast<float>(vp.h) / vp.clip_h) : (static_cast<float>(vp.h) * 0.5f);
+        }
+
+        auto loadVert = [&](uint32_t vi) -> TLVert {
+            uint32_t p = lpVerts + vi * stride;
+            TLVert v{};
+            if (is_tl) {
+                v.sx = readF32(mem, p + 0);
+                v.sy = readF32(mem, p + 4);
+                v.sz = readF32(mem, p + 8);
+                v.rhw = readF32(mem, p + 12);
+            } else {
+                float x = readF32(mem, p + 0), y = readF32(mem, p + 4), z = readF32(mem, p + 8);
+                float cx = x * wvp[0] + y * wvp[4] + z * wvp[8]  + wvp[12];
+                float cy = x * wvp[1] + y * wvp[5] + z * wvp[9]  + wvp[13];
+                float cz = x * wvp[2] + y * wvp[6] + z * wvp[10] + wvp[14];
+                float cw = x * wvp[3] + y * wvp[7] + z * wvp[11] + wvp[15];
+                v.rhw = (std::fabs(cw) > 1e-12f) ? (1.0f / cw) : 1.0f;
+                v.sx = static_cast<float>(vp.x) + (cx * v.rhw - vp.clip_x) * vp_sx;
+                v.sy = static_cast<float>(vp.y) + (vp.clip_y - cy * v.rhw) * vp_sy;
+                v.sz = cz * v.rhw;
+            }
+            v.color = (off_diffuse >= 0) ? mem.read32(p + static_cast<uint32_t>(off_diffuse)) : 0xFFFFFFFFu;
+            if (off_uv >= 0) {
+                v.tu = readF32(mem, p + static_cast<uint32_t>(off_uv));
+                v.tv = readF32(mem, p + static_cast<uint32_t>(off_uv) + 4);
+            }
+            return v;
+        };
+
+        // Lookup active texture (stage 0)
+        const DDrawSurface* tex = nullptr;
+        const uint8_t* tbase = nullptr;
+        const uint32_t* tpal = nullptr;
+        if (d3d_tex_surface[0] && off_uv >= 0) {
+            auto tit = surfaces.find(d3d_tex_surface[0]);
+            if (tit != surfaces.end() && tit->second.guest_pixels) {
+                tex = &tit->second;
+                tbase = mem.ptr(tex->guest_pixels, tex->pixel_buf_size);
+                if (tex->bpp == 8) {
+                    uint32_t pid = tex->palette_obj ? tex->palette_obj : active_palette;
+                    auto pit = palettes.find(pid);
+                    if (pit != palettes.end()) tpal = pit->second.entries;
+                }
+            }
+        }
+        bool use_ckey = d3d_colorkey_enable && tex && tex->has_src_ckey;
+        uint32_t ckey_lo = tex ? tex->src_ckey_low : 0;
+        uint32_t ckey_hi = tex ? tex->src_ckey_high : 0;
+        bool dst_is_555 = (dst.bpp == 16 && dst.g_mask == 0x03E0u);
+
+        auto rasterTri = [&](const TLVert& a, const TLVert& b, const TLVert& c_v) {
+            float area = (b.sx - a.sx) * (c_v.sy - a.sy) - (c_v.sx - a.sx) * (b.sy - a.sy);
+            if (std::fabs(area) < 1e-4f) return;
+            float inv_area = 1.0f / area;
+
+            int min_x = std::max(clip_x0, static_cast<int>(std::floor(std::min({a.sx, b.sx, c_v.sx}))));
+            int max_x = std::min(clip_x1 - 1, static_cast<int>(std::ceil(std::max({a.sx, b.sx, c_v.sx}))));
+            int min_y = std::max(clip_y0, static_cast<int>(std::floor(std::min({a.sy, b.sy, c_v.sy}))));
+            int max_y = std::min(clip_y1 - 1, static_cast<int>(std::ceil(std::max({a.sy, b.sy, c_v.sy}))));
+            if (min_x > max_x || min_y > max_y) return;
+
+            bool persp = (a.rhw > 1e-6f && b.rhw > 1e-6f && c_v.rhw > 1e-6f);
+            float u0 = persp ? a.tu * a.rhw : a.tu, v0 = persp ? a.tv * a.rhw : a.tv;
+            float u1 = persp ? b.tu * b.rhw : b.tu, v1 = persp ? b.tv * b.rhw : b.tv;
+            float u2 = persp ? c_v.tu * c_v.rhw : c_v.tu, v2 = persp ? c_v.tv * c_v.rhw : c_v.tv;
+
+            bool flat_white = ((a.color & 0x00FFFFFFu) == 0x00FFFFFFu &&
+                               (b.color & 0x00FFFFFFu) == 0x00FFFFFFu &&
+                               (c_v.color & 0x00FFFFFFu) == 0x00FFFFFFu);
+            uint32_t vc_a = (a.color >> 24) & 0xFFu;
+            uint32_t vc_r = (a.color >> 16) & 0xFFu;
+            uint32_t vc_g = (a.color >> 8) & 0xFFu;
+            uint32_t vc_b = a.color & 0xFFu;
+
+            for (int y = min_y; y <= max_y; ++y) {
+                float py = static_cast<float>(y) + 0.5f;
+                uint8_t* drow = dbase + y * dst.pitch;
+                for (int x = min_x; x <= max_x; ++x) {
+                    float px = static_cast<float>(x) + 0.5f;
+                    float w0 = ((b.sx - px) * (c_v.sy - py) - (c_v.sx - px) * (b.sy - py)) * inv_area;
+                    if (w0 < -1e-4f) continue;
+                    float w1 = ((c_v.sx - px) * (a.sy - py) - (a.sx - px) * (c_v.sy - py)) * inv_area;
+                    if (w1 < -1e-4f) continue;
+                    float w2 = 1.0f - w0 - w1;
+                    if (w2 < -1e-4f) continue;
+
+                    uint32_t argb = a.color;
+                    if (tex && tbase) {
+                        float u, v;
+                        if (persp) {
+                            float q = w0 * a.rhw + w1 * b.rhw + w2 * c_v.rhw;
+                            float inv_q = (q > 1e-12f) ? (1.0f / q) : 1.0f;
+                            u = (w0 * u0 + w1 * u1 + w2 * u2) * inv_q;
+                            v = (w0 * v0 + w1 * v1 + w2 * v2) * inv_q;
+                        } else {
+                            u = w0 * u0 + w1 * u1 + w2 * u2;
+                            v = w0 * v0 + w1 * v1 + w2 * v2;
+                        }
+                        int tx = std::clamp(static_cast<int>(std::floor(u * static_cast<float>(tex->width))), 0, tex->width - 1);
+                        int ty = std::clamp(static_cast<int>(std::floor(v * static_cast<float>(tex->height))), 0, tex->height - 1);
+                        uint32_t raw = 0;
+                        const uint8_t* trow = tbase + ty * tex->pitch;
+                        if (tex->bpp == 8) raw = trow[tx];
+                        else if (tex->bpp == 16) raw = reinterpret_cast<const uint16_t*>(trow)[tx];
+                        else raw = reinterpret_cast<const uint32_t*>(trow)[tx];
+
+                        if (use_ckey && raw >= ckey_lo && raw <= ckey_hi) continue;
+
+                        if (tex->bpp == 8) {
+                            argb = tpal ? tpal[raw & 0xFFu] : (0xFF000000u | (raw << 16) | (raw << 8) | raw);
+                        } else {
+                            argb = pixelToArgb(*tex, raw);
+                        }
+                        if (!flat_white) {
+                            uint32_t tr = ((argb >> 16) & 0xFFu) * vc_r / 255u;
+                            uint32_t tg = ((argb >> 8) & 0xFFu) * vc_g / 255u;
+                            uint32_t tb = (argb & 0xFFu) * vc_b / 255u;
+                            argb = (vc_a << 24) | (tr << 16) | (tg << 8) | tb;
+                        }
+                    }
+
+                    if (d3d_alpha_blend_enable) {
+                        uint32_t sr = (argb >> 16) & 0xFFu, sg = (argb >> 8) & 0xFFu, sb = argb & 0xFFu;
+                        uint32_t alpha = vc_a;
+                        uint32_t dst_raw = (dst.bpp == 16) ? reinterpret_cast<const uint16_t*>(drow)[x]
+                                         : (dst.bpp == 8 ? drow[x] : reinterpret_cast<const uint32_t*>(drow)[x]);
+                        uint32_t dargb = pixelToArgb(dst, dst_raw);
+                        uint32_t dr = (dargb >> 16) & 0xFFu, dg = (dargb >> 8) & 0xFFu, db = dargb & 0xFFu;
+                        uint32_t or_, og, ob;
+                        if (d3d_src_blend == 2 && d3d_dst_blend == 2) { // ONE + ONE (additive)
+                            or_ = std::min(255u, sr + dr);
+                            og  = std::min(255u, sg + dg);
+                            ob  = std::min(255u, sb + db);
+                        } else { // SRCALPHA / INVSRCALPHA
+                            uint32_t inv_a = 255u - alpha;
+                            or_ = (sr * alpha + dr * inv_a) / 255u;
+                            og  = (sg * alpha + dg * inv_a) / 255u;
+                            ob  = (sb * alpha + db * inv_a) / 255u;
+                        }
+                        argb = 0xFF000000u | (or_ << 16) | (og << 8) | ob;
+                    }
+
+                    if (dst.bpp == 16) {
+                        uint32_t r = (argb >> 16) & 0xFFu, g = (argb >> 8) & 0xFFu, b = argb & 0xFFu;
+                        uint16_t out16 = dst_is_555
+                            ? static_cast<uint16_t>(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3))
+                            : static_cast<uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+                        reinterpret_cast<uint16_t*>(drow)[x] = out16;
+                    } else if (dst.bpp == 32) {
+                        reinterpret_cast<uint32_t*>(drow)[x] = argb & 0x00FFFFFFu;
+                    } else {
+                        drow[x] = static_cast<uint8_t>(argb & 0xFFu);
+                    }
+                }
+            }
+        };
+
+        auto getIdx = [&](uint32_t k) -> uint32_t {
+            if (lpIndices) return mem.read16(lpIndices + k * 2);
+            return k;
+        };
+        uint32_t n = lpIndices ? idx_count : vert_count;
+        if (prim_type == 4) { // D3DPT_TRIANGLELIST
+            for (uint32_t i = 0; i + 2 < n; i += 3) {
+                rasterTri(loadVert(getIdx(i)), loadVert(getIdx(i + 1)), loadVert(getIdx(i + 2)));
+            }
+        } else if (prim_type == 5) { // D3DPT_TRIANGLESTRIP
+            for (uint32_t i = 0; i + 2 < n; ++i) {
+                rasterTri(loadVert(getIdx(i)), loadVert(getIdx(i + 1)), loadVert(getIdx(i + 2)));
+            }
+        } else if (prim_type == 6) { // D3DPT_TRIANGLEFAN
+            TLVert v0 = loadVert(getIdx(0));
+            for (uint32_t i = 1; i + 1 < n; ++i) {
+                rasterTri(v0, loadVert(getIdx(i)), loadVert(getIdx(i + 1)));
+            }
+        }
+    };
 
     uint32_t d3ddev_enumtex = registerComStub("ID3DDev3::EnumTextureFormats", [this](X86Cpu& c) {
         uint32_t cb = c.arg(1), ctx = c.arg(2);
@@ -869,24 +1443,119 @@ void Win32Env::initComVtables() {
         if (c.arg(1)) mem.write32(c.arg(1), 1);
         c.hleReturn(DD_OK, 8);
     });
+    uint32_t d3ddev_setcurvp = registerComStub("ID3DDev3::SetCurVP", [this](X86Cpu& c) {
+        d3d_cur_viewport = c.arg(1);
+        c.hleReturn(DD_OK, 8);
+    });
+    uint32_t d3ddev_getcurvp = registerComStub("ID3DDev3::GetCurVP", [this](X86Cpu& c) {
+        if (c.arg(1)) mem.write32(c.arg(1), d3d_cur_viewport);
+        c.hleReturn(DD_OK, 8);
+    });
+    uint32_t d3ddev_setrt = registerComStub("ID3DDev3::SetRT", [this](X86Cpu& c) {
+        d3d_render_target = c.arg(1);
+        c.hleReturn(DD_OK, 12);
+    });
+    uint32_t d3ddev_getrt = registerComStub("ID3DDev3::GetRT", [this](X86Cpu& c) {
+        if (c.arg(1)) mem.write32(c.arg(1), d3d_render_target);
+        c.hleReturn(DD_OK, 8);
+    });
+    uint32_t d3ddev_setrs = registerComStub("ID3DDev3::SetRS", [this](X86Cpu& c) {
+        uint32_t st = c.arg(1), val = c.arg(2);
+        if (st == 19) d3d_src_blend = val;
+        else if (st == 20) d3d_dst_blend = val;
+        else if (st == 27) d3d_alpha_blend_enable = (val != 0);
+        else if (st == 41) d3d_colorkey_enable = (val != 0);
+        c.hleReturn(DD_OK, 12);
+    });
+    uint32_t d3ddev_getrs = registerComStub("ID3DDev3::GetRS", [this](X86Cpu& c) {
+        uint32_t st = c.arg(1), ptr = c.arg(2);
+        if (ptr) {
+            uint32_t v = 0;
+            if (st == 19) v = d3d_src_blend;
+            else if (st == 20) v = d3d_dst_blend;
+            else if (st == 27) v = d3d_alpha_blend_enable ? 1u : 0u;
+            else if (st == 41) v = d3d_colorkey_enable ? 1u : 0u;
+            mem.write32(ptr, v);
+        }
+        c.hleReturn(DD_OK, 12);
+    });
+    uint32_t d3ddev_settr = registerComStub("ID3DDev3::SetTr", [this](X86Cpu& c) {
+        uint32_t st = c.arg(1), ptr = c.arg(2);
+        if (ptr) {
+            float* dst = (st == 1) ? d3d_mat_world : (st == 2) ? d3d_mat_view : (st == 3) ? d3d_mat_proj : nullptr;
+            if (dst) {
+                for (int i = 0; i < 16; ++i) dst[i] = readF32(mem, ptr + static_cast<uint32_t>(i * 4));
+            }
+        }
+        c.hleReturn(DD_OK, 12);
+    });
+    uint32_t d3ddev_gettr = registerComStub("ID3DDev3::GetTr", [this](X86Cpu& c) {
+        uint32_t st = c.arg(1), ptr = c.arg(2);
+        if (ptr) {
+            const float* src = (st == 1) ? d3d_mat_world : (st == 2) ? d3d_mat_view : (st == 3) ? d3d_mat_proj : nullptr;
+            if (src) {
+                for (int i = 0; i < 16; ++i) writeF32(mem, ptr + static_cast<uint32_t>(i * 4), src[i]);
+            }
+        }
+        c.hleReturn(DD_OK, 12);
+    });
+    uint32_t d3ddev_multr = registerComStub("ID3DDev3::MulTr", [this](X86Cpu& c) {
+        uint32_t st = c.arg(1), ptr = c.arg(2);
+        if (ptr) {
+            float* dst = (st == 1) ? d3d_mat_world : (st == 2) ? d3d_mat_view : (st == 3) ? d3d_mat_proj : nullptr;
+            if (dst) {
+                float m[16];
+                for (int i = 0; i < 16; ++i) m[i] = readF32(mem, ptr + static_cast<uint32_t>(i * 4));
+                matMul4x4(m, dst, dst);
+            }
+        }
+        c.hleReturn(DD_OK, 12);
+    });
+    uint32_t d3ddev_drawprim = registerComStub("ID3DDev3::DrawPrim", [drawD3DPrimitives](X86Cpu& c) {
+        drawD3DPrimitives(c.arg(1), c.arg(2), c.arg(3), c.arg(4), 0, 0);
+        c.hleReturn(DD_OK, 24);
+    });
+    uint32_t d3ddev_drawidxprim = registerComStub("ID3DDev3::DrawIdxPrim", [drawD3DPrimitives](X86Cpu& c) {
+        drawD3DPrimitives(c.arg(1), c.arg(2), c.arg(3), c.arg(4), c.arg(5), c.arg(6));
+        c.hleReturn(DD_OK, 32);
+    });
+    uint32_t d3ddev_settex = registerComStub("ID3DDev3::SetTex", [this](X86Cpu& c) {
+        uint32_t stage = c.arg(1), tex_obj = c.arg(2);
+        if (stage < 8) {
+            if (tex_obj == 0) {
+                d3d_tex_surface[stage] = 0;
+            } else {
+                auto it = d3d_textures.find(tex_obj);
+                if (it != d3d_textures.end()) d3d_tex_surface[stage] = it->second.surface_obj;
+                else if (surfaces.count(tex_obj)) d3d_tex_surface[stage] = tex_obj;
+                else d3d_tex_surface[stage] = 0;
+            }
+        }
+        c.hleReturn(DD_OK, 12);
+    });
+    uint32_t d3ddev_gettex = registerComStub("ID3DDev3::GetTex", [this](X86Cpu& c) {
+        uint32_t stage = c.arg(1), ptr = c.arg(2);
+        if (ptr) mem.write32(ptr, (stage < 8) ? d3d_tex_surface[stage] : 0u);
+        c.hleReturn(DD_OK, 12);
+    });
     d3ddev3_vtable = allocVtable({
         d3dOk("ID3DDev3::QI", 12), d3dOk("ID3DDev3::AddRef", 4), d3dOk("ID3DDev3::Rel", 4),
         d3ddev_getcaps, d3dOk("ID3DDev3::GetStats", 8),
         d3dOk("ID3DDev3::AddVP", 8), d3dOk("ID3DDev3::DelVP", 8), d3dOk("ID3DDev3::NextVP", 16),
         d3ddev_enumtex, d3dOk("ID3DDev3::BeginScene", 4), d3dOk("ID3DDev3::EndScene", 4),
-        d3dOk("ID3DDev3::GetD3D", 8), d3dOk("ID3DDev3::SetCurVP", 8), d3dOk("ID3DDev3::GetCurVP", 8),
-        d3dOk("ID3DDev3::SetRT", 12), d3dOk("ID3DDev3::GetRT", 8),
+        d3dOk("ID3DDev3::GetD3D", 8), d3ddev_setcurvp, d3ddev_getcurvp,
+        d3ddev_setrt, d3ddev_getrt,
         d3dOk("ID3DDev3::Begin", 16), d3dOk("ID3DDev3::BeginIdx", 24),
         d3dOk("ID3DDev3::Vertex", 8), d3dOk("ID3DDev3::Index", 8), d3dOk("ID3DDev3::End", 8),
-        d3dOk("ID3DDev3::GetRS", 12), d3dOk("ID3DDev3::SetRS", 12),
+        d3ddev_getrs, d3ddev_setrs,
         d3dOk("ID3DDev3::GetLS", 12), d3dOk("ID3DDev3::SetLS", 12),
-        d3dOk("ID3DDev3::SetTr", 12), d3dOk("ID3DDev3::GetTr", 12), d3dOk("ID3DDev3::MulTr", 12),
-        d3dOk("ID3DDev3::DrawPrim", 24), d3dOk("ID3DDev3::DrawIdxPrim", 32),
+        d3ddev_settr, d3ddev_gettr, d3ddev_multr,
+        d3ddev_drawprim, d3ddev_drawidxprim,
         d3dOk("ID3DDev3::SetClip", 8), d3dOk("ID3DDev3::GetClip", 8),
         d3dOk("ID3DDev3::DrawPrimS", 24), d3dOk("ID3DDev3::DrawIdxPrimS", 32),
         d3dOk("ID3DDev3::DrawPrimVB", 24), d3dOk("ID3DDev3::DrawIdxPrimVB", 24),
         d3dOk("ID3DDev3::CompSphere", 20),
-        d3dOk("ID3DDev3::GetTex", 12), d3dOk("ID3DDev3::SetTex", 12),
+        d3ddev_gettex, d3ddev_settex,
         d3dOk("ID3DDev3::GetTSS", 16), d3dOk("ID3DDev3::SetTSS", 16), d3ddev_val
     });
 
@@ -911,13 +1580,15 @@ void Win32Env::initComVtables() {
     });
     uint32_t d3d3_createvp = registerComStub("ID3D3::CreateViewport", [this](X86Cpu& c) {
         uint32_t obj = createComObject(d3dvp3_vtable, next_com_id++);
+        d3d_viewports[obj] = D3DViewportState{};
         if (c.arg(1)) mem.write32(c.arg(1), obj);
         c.hleReturn(DD_OK, 12);
     });
     uint32_t d3d3_createdev = registerComStub("ID3D3::CreateDevice", [this](X86Cpu& c) {
         uint32_t obj = createComObject(d3ddev3_vtable, next_com_id++);
+        if (c.arg(2)) d3d_render_target = c.arg(2);
         if (c.arg(3)) mem.write32(c.arg(3), obj);
-        std::printf("[D3D3] CreateDevice -> 0x%08X\n", obj);
+        std::printf("[D3D3] CreateDevice(rt=0x%08X) -> 0x%08X\n", d3d_render_target, obj);
         c.hleReturn(DD_OK, 20);
     });
     d3d3_vtable = allocVtable({

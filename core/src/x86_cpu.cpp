@@ -5,11 +5,12 @@
 
 namespace dk4 {
 
-X86Cpu::X86Cpu(GuestMemory& mem) : mem_(mem) {
+X86Cpu::X86Cpu(GuestMemory& mem) : mem_(mem), ram_(mem.raw()) {
     reset();
 }
 
 void X86Cpu::reset() {
+    ram_ = mem_.raw();
     for (int i = 0; i < 8; ++i) regs[i] = 0;
     regs[ESP] = GUEST_STACK_TOP;
     eip = 0;
@@ -21,6 +22,55 @@ void X86Cpu::reset() {
     yield_requested = false;
     faulted = false;
     fault_msg.clear();
+    eip_hooks_.clear();
+    hook_bloom_ = 0;
+}
+
+void X86Cpu::rebuildHookBloom() {
+    uint64_t mask = 0;
+    for (const auto& h : eip_hooks_) {
+        mask |= (1ULL << ((h.addr ^ (h.addr >> 6)) & 63u));
+    }
+    hook_bloom_ = mask;
+}
+
+void X86Cpu::addEipHook(uint32_t addr, EipHook hook) {
+    for (auto& h : eip_hooks_) {
+        if (h.addr == addr) {
+            h.fn = std::move(hook);
+            rebuildHookBloom();
+            return;
+        }
+    }
+    eip_hooks_.push_back({addr, std::move(hook)});
+    rebuildHookBloom();
+}
+
+void X86Cpu::removeEipHook(uint32_t addr) {
+    for (size_t i = 0; i < eip_hooks_.size(); ++i) {
+        if (eip_hooks_[i].addr == addr) {
+            eip_hooks_.erase(eip_hooks_.begin() + static_cast<ptrdiff_t>(i));
+            rebuildHookBloom();
+            return;
+        }
+    }
+}
+
+bool X86Cpu::checkEipHook() {
+    for (size_t i = 0; i < eip_hooks_.size(); ++i) {
+        if (eip_hooks_[i].addr == eip) {
+            auto fn = eip_hooks_[i].fn;
+            return fn(*this);
+        }
+    }
+    return false;
+}
+
+__attribute__((noinline))
+void X86Cpu::faultMem(const char* op, uint32_t addr) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "%s fault at 0x%08X (EIP=0x%08X)", op, addr, eip);
+    raiseFault(buf);
 }
 
 void X86Cpu::raiseFault(const std::string& msg) {
@@ -30,162 +80,7 @@ void X86Cpu::raiseFault(const std::string& msg) {
     }
 }
 
-uint8_t X86Cpu::getReg8(uint8_t r) const {
-    if (r < 4) return static_cast<uint8_t>(regs[r] & 0xFFu);
-    return static_cast<uint8_t>((regs[r - 4] >> 8) & 0xFFu);
-}
-
-void X86Cpu::setReg8(uint8_t r, uint8_t v) {
-    if (r < 4) regs[r] = (regs[r] & 0xFFFFFF00u) | v;
-    else regs[r - 4] = (regs[r - 4] & 0xFFFF00FFu) | (static_cast<uint32_t>(v) << 8);
-}
-
-uint16_t X86Cpu::getReg16(uint8_t r) const {
-    return static_cast<uint16_t>(regs[r] & 0xFFFFu);
-}
-
-void X86Cpu::setReg16(uint8_t r, uint16_t v) {
-    regs[r] = (regs[r] & 0xFFFF0000u) | v;
-}
-
-uint8_t X86Cpu::fetch8() {
-    bool ok = false;
-    uint8_t v = mem_.read8(eip, &ok);
-    if (!ok) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Instruction fetch fault at EIP=0x%08X", eip);
-        raiseFault(buf);
-        return 0;
-    }
-    eip += 1;
-    return v;
-}
-
-uint16_t X86Cpu::fetch16() {
-    bool ok = false;
-    uint16_t v = mem_.read16(eip, &ok);
-    if (!ok) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Instruction fetch16 fault at EIP=0x%08X", eip);
-        raiseFault(buf);
-        return 0;
-    }
-    eip += 2;
-    return v;
-}
-
-uint32_t X86Cpu::fetch32() {
-    bool ok = false;
-    uint32_t v = mem_.read32(eip, &ok);
-    if (!ok) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Instruction fetch32 fault at EIP=0x%08X", eip);
-        raiseFault(buf);
-        return 0;
-    }
-    eip += 4;
-    return v;
-}
-
-uint8_t X86Cpu::r8(uint32_t addr) {
-    bool ok = false;
-    uint8_t v = mem_.read8(addr, &ok);
-    if (!ok) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Read8 fault at 0x%08X (EIP=0x%08X)", addr, eip);
-        raiseFault(buf);
-    }
-    return v;
-}
-
-uint16_t X86Cpu::r16(uint32_t addr) {
-    bool ok = false;
-    uint16_t v = mem_.read16(addr, &ok);
-    if (!ok) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Read16 fault at 0x%08X (EIP=0x%08X)", addr, eip);
-        raiseFault(buf);
-    }
-    return v;
-}
-
-uint32_t X86Cpu::r32(uint32_t addr) {
-    bool ok = false;
-    uint32_t v = mem_.read32(addr, &ok);
-    if (!ok) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Read32 fault at 0x%08X (EIP=0x%08X)", addr, eip);
-        raiseFault(buf);
-    }
-    return v;
-}
-
-uint64_t X86Cpu::r64(uint32_t addr) {
-    bool ok = false;
-    uint64_t v = mem_.read64(addr, &ok);
-    if (!ok) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Read64 fault at 0x%08X (EIP=0x%08X)", addr, eip);
-        raiseFault(buf);
-    }
-    return v;
-}
-
-void X86Cpu::w8(uint32_t addr, uint8_t v) {
-    if (!mem_.write8(addr, v)) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Write8 fault at 0x%08X (EIP=0x%08X)", addr, eip);
-        raiseFault(buf);
-    }
-}
-
-void X86Cpu::w16(uint32_t addr, uint16_t v) {
-    if (!mem_.write16(addr, v)) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Write16 fault at 0x%08X (EIP=0x%08X)", addr, eip);
-        raiseFault(buf);
-    }
-}
-
-void X86Cpu::w32(uint32_t addr, uint32_t v) {
-    if (!mem_.write32(addr, v)) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Write32 fault at 0x%08X (EIP=0x%08X)", addr, eip);
-        raiseFault(buf);
-    }
-}
-
-void X86Cpu::w64(uint32_t addr, uint64_t v) {
-    if (!mem_.write64(addr, v)) {
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "Write64 fault at 0x%08X (EIP=0x%08X)", addr, eip);
-        raiseFault(buf);
-    }
-}
-
-void X86Cpu::push32(uint32_t v) {
-    regs[ESP] -= 4;
-    w32(regs[ESP], v);
-}
-
-uint32_t X86Cpu::pop32() {
-    uint32_t v = r32(regs[ESP]);
-    regs[ESP] += 4;
-    return v;
-}
-
-uint32_t X86Cpu::arg(uint32_t index) const {
-    return mem_.read32(regs[ESP] + 4u + index * 4u);
-}
-
-void X86Cpu::hleReturn(uint32_t ret_val, uint32_t arg_bytes) {
-    regs[EAX] = ret_val;
-    uint32_t ret_addr = pop32();
-    regs[ESP] += arg_bytes;
-    eip = ret_addr;
-}
-
-X86Cpu::ModRM X86Cpu::decodeModRM(uint32_t seg_base, bool addr16) {
+inline X86Cpu::ModRM X86Cpu::decodeModRM(uint32_t seg_base, bool addr16) {
     uint8_t b = fetch8();
     ModRM m;
     m.mod = (b >> 6) & 3;
@@ -198,7 +93,7 @@ X86Cpu::ModRM X86Cpu::decodeModRM(uint32_t seg_base, bool addr16) {
     }
     m.is_mem = true;
     uint32_t ea = 0;
-    if (!addr16) {
+    if (__builtin_expect(!addr16, 1)) {
         if (m.rm == 4) {
             uint8_t sib = fetch8();
             uint8_t scale = (sib >> 6) & 3;
@@ -241,44 +136,46 @@ X86Cpu::ModRM X86Cpu::decodeModRM(uint32_t seg_base, bool addr16) {
     return m;
 }
 
-uint8_t X86Cpu::readRM8(const ModRM& m) { return m.is_mem ? r8(m.addr) : getReg8(m.rm); }
-void X86Cpu::writeRM8(const ModRM& m, uint8_t v) { if (m.is_mem) w8(m.addr, v); else setReg8(m.rm, v); }
-uint16_t X86Cpu::readRM16(const ModRM& m) { return m.is_mem ? r16(m.addr) : getReg16(m.rm); }
-void X86Cpu::writeRM16(const ModRM& m, uint16_t v) { if (m.is_mem) w16(m.addr, v); else setReg16(m.rm, v); }
-uint32_t X86Cpu::readRM32(const ModRM& m) { return m.is_mem ? r32(m.addr) : regs[m.rm]; }
-void X86Cpu::writeRM32(const ModRM& m, uint32_t v) { if (m.is_mem) w32(m.addr, v); else regs[m.rm] = v; }
+inline uint8_t X86Cpu::readRM8(const ModRM& m) { return m.is_mem ? r8(m.addr) : getReg8(m.rm); }
+inline void X86Cpu::writeRM8(const ModRM& m, uint8_t v) { if (m.is_mem) w8(m.addr, v); else setReg8(m.rm, v); }
+inline uint16_t X86Cpu::readRM16(const ModRM& m) { return m.is_mem ? r16(m.addr) : getReg16(m.rm); }
+inline void X86Cpu::writeRM16(const ModRM& m, uint16_t v) { if (m.is_mem) w16(m.addr, v); else setReg16(m.rm, v); }
+inline uint32_t X86Cpu::readRM32(const ModRM& m) { return m.is_mem ? r32(m.addr) : regs[m.rm]; }
+inline void X86Cpu::writeRM32(const ModRM& m, uint32_t v) { if (m.is_mem) w32(m.addr, v); else regs[m.rm] = v; }
 
-void X86Cpu::setFlag(uint32_t mask, bool v) {
-    if (v) eflags |= mask;
-    else eflags &= ~mask;
+inline void X86Cpu::setFlag(uint32_t mask, bool v) {
+    eflags = v ? (eflags | mask) : (eflags & ~mask);
 }
 
-bool X86Cpu::parity8(uint8_t v) {
-    v ^= v >> 4;
-    v ^= v >> 2;
-    v ^= v >> 1;
-    return (v & 1) == 0;
+inline bool X86Cpu::parity8(uint8_t v) {
+    return (__builtin_parity(v) == 0);
 }
 
-void X86Cpu::setZSP8(uint8_t v) {
-    setFlag(FLAG_ZF, v == 0);
-    setFlag(FLAG_SF, (v & 0x80u) != 0);
-    setFlag(FLAG_PF, parity8(v));
+inline void X86Cpu::setZSP8(uint8_t v) {
+    uint32_t f = eflags & ~(FLAG_ZF | FLAG_SF | FLAG_PF);
+    if (v == 0) f |= FLAG_ZF;
+    if (v & 0x80u) f |= FLAG_SF;
+    if (__builtin_parity(v) == 0) f |= FLAG_PF;
+    eflags = f;
 }
 
-void X86Cpu::setZSP16(uint16_t v) {
-    setFlag(FLAG_ZF, v == 0);
-    setFlag(FLAG_SF, (v & 0x8000u) != 0);
-    setFlag(FLAG_PF, parity8(static_cast<uint8_t>(v)));
+inline void X86Cpu::setZSP16(uint16_t v) {
+    uint32_t f = eflags & ~(FLAG_ZF | FLAG_SF | FLAG_PF);
+    if (v == 0) f |= FLAG_ZF;
+    if (v & 0x8000u) f |= FLAG_SF;
+    if (__builtin_parity(v & 0xFFu) == 0) f |= FLAG_PF;
+    eflags = f;
 }
 
-void X86Cpu::setZSP32(uint32_t v) {
-    setFlag(FLAG_ZF, v == 0);
-    setFlag(FLAG_SF, (v & 0x80000000u) != 0);
-    setFlag(FLAG_PF, parity8(static_cast<uint8_t>(v)));
+inline void X86Cpu::setZSP32(uint32_t v) {
+    uint32_t f = eflags & ~(FLAG_ZF | FLAG_SF | FLAG_PF);
+    if (v == 0) f |= FLAG_ZF;
+    if (v & 0x80000000u) f |= FLAG_SF;
+    if (__builtin_parity(v & 0xFFu) == 0) f |= FLAG_PF;
+    eflags = f;
 }
 
-bool X86Cpu::evalCond(uint8_t cc) const {
+inline bool X86Cpu::evalCond(uint8_t cc) const {
     bool cf = getFlag(FLAG_CF);
     bool zf = getFlag(FLAG_ZF);
     bool sf = getFlag(FLAG_SF);
@@ -626,16 +523,15 @@ uint32_t X86Cpu::run(uint32_t max_insns) {
     return ran;
 }
 
-uint32_t X86Cpu::callGuestStdcall(uint32_t func_addr, const std::vector<uint32_t>& args, uint32_t max_insns) {
+uint32_t X86Cpu::callGuestThiscall(uint32_t func_addr, uint32_t this_ecx, const std::vector<uint32_t>& args, uint32_t max_insns) {
     if (func_addr == 0 || faulted) return 0;
-    // Save caller volatile/non-volatile state around nested callback
     uint32_t saved_eip = eip;
     uint32_t saved_eflags = eflags;
     uint32_t saved_regs[8];
     std::memcpy(saved_regs, regs, sizeof(regs));
     bool saved_yield = yield_requested;
 
-    // Push args right-to-left, then sentinel return address
+    regs[ECX] = this_ecx;
     for (int i = static_cast<int>(args.size()) - 1; i >= 0; --i) {
         push32(args[static_cast<size_t>(i)]);
     }
@@ -657,38 +553,40 @@ uint32_t X86Cpu::callGuestStdcall(uint32_t func_addr, const std::vector<uint32_t
     return ret;
 }
 
+uint32_t X86Cpu::callGuestStdcall(uint32_t func_addr, const std::vector<uint32_t>& args, uint32_t max_insns) {
+    return callGuestThiscall(func_addr, regs[ECX], args, max_insns);
+}
+
 uint32_t X86Cpu::callGuestCdecl(uint32_t func_addr, const std::vector<uint32_t>& args, uint32_t max_insns) {
-    // Since callGuestStdcall restores ESP from saved_regs, cdecl behaves identically for callers!
-    return callGuestStdcall(func_addr, args, max_insns);
+    return callGuestThiscall(func_addr, regs[ECX], args, max_insns);
 }
 
 bool X86Cpu::step() {
-    if (faulted || halted) return false;
+    if (__builtin_expect(faulted || halted, 0)) return false;
 
-    // Check EIP hooks (e.g., WinMain milestone or Tier 3 hooks)
-    if (!eip_hooks_.empty()) {
-        auto it = eip_hooks_.find(eip);
-        if (it != eip_hooks_.end()) {
-            if (it->second(*this)) {
-                ++insn_count;
-                return !faulted;
-            }
+    // 1-cycle bloom-filtered EIP hook check (WinMain milestone & Tier 3 native accelerators)
+    if (__builtin_expect((hook_bloom_ & (1ULL << ((eip ^ (eip >> 6)) & 63u))) != 0, 0)) {
+        if (checkEipHook()) {
+            ++insn_count;
+            return !faulted;
         }
     }
 
     // Check HLE trampoline region
-    if (eip >= HLE_TRAMPOLINE_BASE && eip < HLE_TRAMPOLINE_END) {
-        if (eip == HLE_CALLBACK_RET || eip == HLE_EXIT_SENTINEL) {
+    if (__builtin_expect(eip >= HLE_TRAMPOLINE_BASE, 0)) {
+        if (eip < HLE_TRAMPOLINE_END) {
+            if (eip == HLE_CALLBACK_RET || eip == HLE_EXIT_SENTINEL) {
+                return false;
+            }
+            if (hle_cb_) {
+                uint32_t stub = eip;
+                ++insn_count;
+                hle_cb_(*this, stub);
+                return !faulted;
+            }
+            raiseFault("No HLE callback registered");
             return false;
         }
-        if (hle_cb_) {
-            uint32_t stub = eip;
-            ++insn_count;
-            hle_cb_(*this, stub);
-            return !faulted;
-        }
-        raiseFault("No HLE callback registered");
-        return false;
     }
 
     uint32_t start_eip = eip;
@@ -699,17 +597,31 @@ bool X86Cpu::step() {
     uint8_t rep = 0; // 0=none, 0xF2=REPNE, 0xF3=REP/REPE
     uint32_t seg_base = 0;
 
-    // Decode prefixes
-    uint8_t op = 0;
-    for (int p = 0; p < 15; ++p) {
-        op = fetch8();
-        if (faulted) return false;
-        if (op == 0x66) { op16 = true; continue; }
-        if (op == 0x67) { addr16 = true; continue; }
-        if (op == 0xF2 || op == 0xF3) { rep = op; continue; }
-        if (op == 0x64) { seg_base = fs_base; continue; }
-        if (op == 0x65 || op == 0x26 || op == 0x2E || op == 0x36 || op == 0x3E || op == 0xF0) { continue; }
-        break;
+    static constexpr uint8_t kPrefix[256] = {
+        // Only 0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3 are non-zero
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,1,0,0,0,0,0,0,0,1,0, 0,0,0,0,0,0,1,0,0,0,0,0,0,0,1,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,1,1,1,1,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 1,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+
+    // Fast single-byte fetch + prefix loop
+    uint8_t op = fetch8();
+    if (__builtin_expect(faulted, 0)) return false;
+    if (__builtin_expect(kPrefix[op], 0)) {
+        for (int p = 0; p < 15; ++p) {
+            if (op == 0x66) op16 = true;
+            else if (op == 0x67) addr16 = true;
+            else if (op == 0xF2 || op == 0xF3) rep = op;
+            else if (op == 0x64) seg_base = fs_base;
+            op = fetch8();
+            if (__builtin_expect(faulted, 0)) return false;
+            if (!kPrefix[op]) break;
+        }
     }
 
     auto aluOp8 = [&](uint8_t alu, uint8_t a, uint8_t b) -> uint8_t {
