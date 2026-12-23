@@ -1,0 +1,31 @@
+# Build outputs
+build/
+cmake-build-*/
+.gradle/
+app/build/
+local.properties
+*.o
+*.a
+*.so
+*.apk
+*.aab
+
+# Proprietary game data & test dumps (NEVER commit)
+game_data/
+*.exe
+*.EXE
+*.dll
+*.DLL
+*.dk4
+*.DK4
+*.dat
+*.DAT
+*.bin
+*.mp3
+*.wav
+*.ogg
+*.chm
+*.256
+out_*.png
+dump_*.png
+*.log
