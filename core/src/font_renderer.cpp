@@ -37,13 +37,22 @@ bool FontRenderer::loadFromMemory(const uint8_t* data, size_t size) {
     return true;
 }
 
+static float calcFontScale(const stbtt_fontinfo* info, int pixel_height) {
+    // Galmuri11 is authored on a 1200 unitsPerEm (100 units = 1px at 12px) pixel grid.
+    // Using ScaleForPixelHeight (ascent-descent=1400) shrinks strokes to 0.857px and drops Hangul bars.
+    // Snap 11..13px requests to exact 12px so 1:1 pixel glyphs are razor-sharp.
+    int em_px = pixel_height;
+    if (em_px >= 10 && em_px <= 13) em_px = 12;
+    else if (em_px >= 22 && em_px <= 26) em_px = 24;
+    return stbtt_ScaleForMappingEmToPixels(info, static_cast<float>(em_px));
+}
+
 int FontRenderer::getAscent(int pixel_height) const {
     if (!loaded_) return pixel_height;
     if (pixel_height < 8) pixel_height = 12;
-    float scale = stbtt_ScaleForPixelHeight(&impl_->info, static_cast<float>(pixel_height));
-    int ascent = 0, descent = 0, lineGap = 0;
-    stbtt_GetFontVMetrics(&impl_->info, &ascent, &descent, &lineGap);
-    return static_cast<int>(std::round(ascent * scale));
+    float scale = calcFontScale(&impl_->info, pixel_height);
+    // Galmuri11 Hangul sits within 1000 units above baseline (10px at 12px em) leaving 2px for descenders.
+    return static_cast<int>(std::round(1000.0f * scale));
 }
 
 const GlyphBitmap* FontRenderer::getGlyph(uint32_t codepoint, int pixel_height) {
@@ -54,7 +63,7 @@ const GlyphBitmap* FontRenderer::getGlyph(uint32_t codepoint, int pixel_height) 
     auto it = cache_.find(key);
     if (it != cache_.end()) return &it->second;
 
-    float scale = stbtt_ScaleForPixelHeight(&impl_->info, static_cast<float>(pixel_height));
+    float scale = calcFontScale(&impl_->info, pixel_height);
     int glyph_idx = stbtt_FindGlyphIndex(&impl_->info, static_cast<int>(codepoint));
     if (glyph_idx == 0 && codepoint != ' ') {
         glyph_idx = stbtt_FindGlyphIndex(&impl_->info, '?');

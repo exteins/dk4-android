@@ -2,7 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
         android:allowBackup="false"
-        android:label="DK4 Runner"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="대항해시대4 PK"
         android:supportsRtl="false"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
         <activity

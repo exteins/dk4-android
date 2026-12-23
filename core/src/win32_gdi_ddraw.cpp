@@ -1926,22 +1926,33 @@ void Win32Env::registerGdiDdrawApis() {
         if (!getDcSurface(hdc_src, src, s_bu, s_pal)) return;
         uint8_t* dbase = mem.ptr(dst.guest_pixels, dst.pixel_buf_size);
         const uint8_t* sbase = mem.ptr(src.guest_pixels, src.pixel_buf_size);
-        if (!dbase || !sbase || dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return;
+        if (!dbase || !sbase || dw == 0 || dh == 0 || sw == 0 || sh == 0) return;
 
-        for (int y = 0; y < dh; ++y) {
-            int ty = dy + y;
+        bool flip_x = (dw < 0) != (sw < 0);
+        bool flip_y = (dh < 0) != (sh < 0);
+        int adw = std::abs(dw), adh = std::abs(dh);
+        int asw = std::abs(sw), ash = std::abs(sh);
+        int d_x0 = (dw > 0) ? dx : (dx + dw + 1);
+        int d_y0 = (dh > 0) ? dy : (dy + dh + 1);
+        int s_x0 = (sw > 0) ? sx : (sx + sw + 1);
+        int s_y0 = (sh > 0) ? sy : (sy + sh + 1);
+
+        for (int y = 0; y < adh; ++y) {
+            int ty = d_y0 + y;
             if (ty < 0 || ty >= dst.height) continue;
-            int cy = sy + (y * sh) / dh;
+            int sy_idx = flip_y ? (ash - 1 - (y * ash) / adh) : ((y * ash) / adh);
+            int cy = s_y0 + sy_idx;
             if (cy < 0 || cy >= src.height) continue;
             int drow_idx = d_bu ? (dst.height - 1 - ty) : ty;
             int srow_idx = s_bu ? (src.height - 1 - cy) : cy;
             uint8_t* drow = dbase + drow_idx * dst.pitch;
             const uint8_t* srow = sbase + srow_idx * src.pitch;
 
-            for (int x = 0; x < dw; ++x) {
-                int tx = dx + x;
+            for (int x = 0; x < adw; ++x) {
+                int tx = d_x0 + x;
                 if (tx < 0 || tx >= dst.width) continue;
-                int cx = sx + (x * sw) / dw;
+                int sx_idx = flip_x ? (asw - 1 - (x * asw) / adw) : ((x * asw) / adw);
+                int cx = s_x0 + sx_idx;
                 if (cx < 0 || cx >= src.width) continue;
 
                 uint32_t argb = 0xFF000000u;
