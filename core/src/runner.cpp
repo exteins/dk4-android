@@ -31,8 +31,9 @@ void Dk4Runner::stepFrame(uint32_t max_insns) {
     if (cpu_.faulted || env_.processExited()) return;
     env_.empty_peek_count = 0;
     cpu_.run(max_insns);
-    // Advance virtual clock slightly each step so frame timers progress naturally
-    env_.advanceTimeMs(16);
+    // Advance virtual clock scaled by speed_mult (1x / 2x / 4x)
+    int mult = env_.speed_mult > 0 ? env_.speed_mult : 1;
+    env_.advanceTimeMs(static_cast<uint32_t>(16 * mult));
 }
 
 void Dk4Runner::sendMouseMove(int x, int y) {

@@ -414,6 +414,10 @@ void Win32Env::registerUserApis() {
     registerApi("user32.dll", "GetAsyncKeyState", [this](X86Cpu& c) {
         uint32_t vk = c.arg(0) & 0xFFu;
         uint16_t v = (key_state[vk] & 0x80) ? 0x8000u : 0u;
+        if (key_edge[vk]) {
+            v |= 0x0001u;
+            key_edge[vk] = 0;
+        }
         c.hleReturn(v, 4);
     });
     registerApi("user32.dll", "GetKeyState", [this](X86Cpu& c) {
@@ -436,13 +440,104 @@ void Win32Env::registerUserApis() {
         if (p) { mem.write32(p + 0, static_cast<uint32_t>(mouse_x)); mem.write32(p + 4, static_cast<uint32_t>(mouse_y)); }
         c.hleReturn(1, 4);
     });
+    registerApi("user32.dll", "SetCursorPos", [this](X86Cpu& c) {
+        mouse_x = static_cast<int32_t>(c.arg(0));
+        mouse_y = static_cast<int32_t>(c.arg(1));
+        c.hleReturn(1, 8);
+    });
     registerApi("user32.dll", "SwapMouseButton", [](X86Cpu& c) { c.hleReturn(0, 4); });
 
     // --- Cursors, Icons, Menus, Dialogs, Formatting ---
     registerApi("user32.dll", "LoadIconA", [](X86Cpu& c) { c.hleReturn(0x6001u, 8); });
     registerApi("user32.dll", "LoadCursorA", [](X86Cpu& c) { c.hleReturn(0x6002u, 8); });
     registerApi("user32.dll", "SetCursor", [](X86Cpu& c) { c.hleReturn(c.arg(0), 4); });
-    registerApi("user32.dll", "LoadImageA", [](X86Cpu& c) { c.hleReturn(0x6003u, 24); });
+    registerApi("user32.dll", "LoadImageA", [this](X86Cpu& c) {
+        // (hInst, name, type, cx, cy, fuLoad) -> 24 bytes
+        uint32_t hinst = c.arg(0);
+        uint32_t name = c.arg(1);
+        uint32_t type = c.arg(2);
+        uint32_t fuLoad = c.arg(5);
+        if (type != 0) { // IMAGE_ICON / IMAGE_CURSOR
+            c.hleReturn(0x6003u, 24);
+            return;
+        }
+        auto loadDibBytes = [&](const uint8_t* dib, size_t dib_len, size_t bits_off_override) -> uint32_t {
+            if (!dib || dib_len < 40) return 0;
+            uint32_t biSize = 0; int32_t w = 0, h = 0; uint16_t bpp = 0; uint32_t clr_used = 0;
+            std::memcpy(&biSize, dib + 0, 4);
+            std::memcpy(&w, dib + 4, 4);
+            std::memcpy(&h, dib + 8, 4);
+            std::memcpy(&bpp, dib + 14, 2);
+            std::memcpy(&clr_used, dib + 32, 4);
+            if (biSize < 40 || w <= 0 || h == 0 || bpp == 0) return 0;
+            bool top_down = (h < 0);
+            if (h < 0) h = -h;
+            int num_colors = 0;
+            if (bpp <= 8) num_colors = (clr_used > 0 && clr_used <= 256) ? static_cast<int>(clr_used) : (1 << bpp);
+            size_t pal_off = biSize;
+            size_t bits_off = bits_off_override ? bits_off_override : (pal_off + static_cast<size_t>(num_colors) * 4);
+            if (bits_off > dib_len) return 0;
+
+            int pitch = ((w * bpp + 31) / 32) * 4;
+            uint32_t buf_sz = static_cast<uint32_t>(pitch * h);
+            uint32_t bits = mem.alloc(buf_sz ? buf_sz : 64, 16, true);
+            if (!bits) return 0;
+            size_t avail = std::min<size_t>(buf_sz, dib_len - bits_off);
+            if (avail > 0) mem.writeBytes(bits, dib + bits_off, static_cast<uint32_t>(avail));
+
+            uint32_t hbmp = next_handle++;
+            GdiObject obj;
+            obj.type = GdiObject::BITMAP;
+            obj.width = w; obj.height = h; obj.bpp = bpp; obj.pitch = pitch;
+            obj.top_down = top_down;
+            obj.guest_bits = bits;
+            for (int i = 0; i < num_colors && i < 256 && pal_off + static_cast<size_t>(i * 4 + 4) <= dib_len; ++i) {
+                uint32_t q = 0;
+                std::memcpy(&q, dib + pal_off + static_cast<size_t>(i * 4), 4);
+                obj.palette[i] = 0xFF000000u | (q & 0x00FFFFFFu);
+            }
+            gdi_objs[hbmp] = obj;
+            return hbmp;
+        };
+
+        if (fuLoad & 0x0010u) { // LR_LOADFROMFILE
+            std::string wpath = name ? mem.readCString(name) : "";
+            std::string host = resolveHostPath(wpath, false);
+            if (host.empty()) {
+                std::printf("[USER32] LoadImageA(file='%s') -> NOT FOUND\n", wpath.c_str());
+                c.hleReturn(0, 24);
+                return;
+            }
+            FILE* fp = std::fopen(host.c_str(), "rb");
+            if (!fp) { c.hleReturn(0, 24); return; }
+            std::fseek(fp, 0, SEEK_END);
+            long fsz = std::ftell(fp);
+            std::fseek(fp, 0, SEEK_SET);
+            if (fsz < 54) { std::fclose(fp); c.hleReturn(0, 24); return; }
+            std::vector<uint8_t> buf(static_cast<size_t>(fsz));
+            size_t rd = std::fread(buf.data(), 1, buf.size(), fp);
+            std::fclose(fp);
+            if (rd < 54 || buf[0] != 'B' || buf[1] != 'M') { c.hleReturn(0, 24); return; }
+            uint32_t bfOffBits = 0;
+            std::memcpy(&bfOffBits, buf.data() + 10, 4);
+            size_t rel_bits = (bfOffBits > 14 && bfOffBits < buf.size()) ? (bfOffBits - 14) : 0;
+            uint32_t hbmp = loadDibBytes(buf.data() + 14, buf.size() - 14, rel_bits);
+            std::printf("[USER32] LoadImageA(file='%s') -> hbmp=0x%X\n", wpath.c_str(), hbmp);
+            c.hleReturn(hbmp, 24);
+            return;
+        }
+        // Resource bitmap (RT_BITMAP = 2)
+        if (LoadedModule* m = findModuleByHandle(hinst)) {
+            std::string rname = (name >= 0x10000u) ? mem.readCString(name) : "";
+            uint32_t va = 0, sz = 0;
+            if (PeLoader::findResource(mem, *m, "", 2u, rname, name, va, sz)) {
+                const uint8_t* p = mem.ptr(va, sz);
+                uint32_t hbmp = loadDibBytes(p, sz, 0);
+                if (hbmp) { c.hleReturn(hbmp, 24); return; }
+            }
+        }
+        c.hleReturn(0, 24);
+    });
     registerApi("user32.dll", "DrawIconEx", [](X86Cpu& c) { c.hleReturn(1, 36); });
     registerApi("user32.dll", "CreateMenu", [this](X86Cpu& c) { c.hleReturn(next_handle++, 0); });
     registerApi("user32.dll", "DestroyMenu", [](X86Cpu& c) { c.hleReturn(1, 4); });

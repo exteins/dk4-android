@@ -2,9 +2,11 @@
 #include <android/bitmap.h>
 #include <android/log.h>
 #include "dk4/runner.h"
+#include "aaudio_output.h"
+#include <algorithm>
+#include <cstring>
 #include <memory>
 #include <mutex>
-#include <cstring>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "DK4", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "DK4", __VA_ARGS__)
@@ -12,6 +14,7 @@
 namespace {
 std::mutex g_mutex;
 std::unique_ptr<dk4::Dk4Runner> g_runner;
+dk4::AAudioOutput g_audio;
 }
 
 extern "C" {
@@ -19,6 +22,7 @@ extern "C" {
 JNIEXPORT jboolean JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeLoadGame(JNIEnv* env, jobject, jstring jGameDir) {
     std::lock_guard<std::mutex> lk(g_mutex);
+    g_audio.stop();
     const char* dir = env->GetStringUTFChars(jGameDir, nullptr);
     g_runner = std::make_unique<dk4::Dk4Runner>();
     bool ok = g_runner->loadGame(dir ? dir : "");
@@ -26,8 +30,24 @@ Java_com_exteins_dk4_NativeBridge_nativeLoadGame(JNIEnv* env, jobject, jstring j
         LOGE("loadGame failed: %s", g_runner->lastError().c_str());
     } else {
         LOGI("Loaded DH4PK.exe from %s", dir ? dir : "");
+        g_audio.start(&g_runner->env().audio_mixer);
     }
     if (dir) env->ReleaseStringUTFChars(jGameDir, dir);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeLoadFont(JNIEnv* env, jobject, jbyteArray jFontBytes) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner || !jFontBytes) return JNI_FALSE;
+    jsize len = env->GetArrayLength(jFontBytes);
+    jbyte* ptr = env->GetByteArrayElements(jFontBytes, nullptr);
+    bool ok = false;
+    if (ptr && len > 0) {
+        ok = g_runner->loadFontMemory(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+    }
+    if (ptr) env->ReleaseByteArrayElements(jFontBytes, ptr, JNI_ABORT);
+    LOGI("nativeLoadFont(%d bytes) -> %s", static_cast<int>(len), ok ? "OK" : "FAIL");
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -43,13 +63,13 @@ Java_com_exteins_dk4_NativeBridge_nativeStepFrame(JNIEnv*, jobject, jint maxInsn
 JNIEXPORT jint JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeGetFbWidth(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lk(g_mutex);
-    return g_runner ? g_runner->env().fbWidth() : 800;
+    return g_runner ? g_runner->env().fbWidth() : 640;
 }
 
 JNIEXPORT jint JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeGetFbHeight(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lk(g_mutex);
-    return g_runner ? g_runner->env().fbHeight() : 600;
+    return g_runner ? g_runner->env().fbHeight() : 480;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -75,7 +95,6 @@ Java_com_exteins_dk4_NativeBridge_nativeBlitToBitmap(JNIEnv* env, jobject, jobje
         const uint32_t* src = fb.data() + y * fw;
         for (int x = 0; x < copy_w; ++x) {
             uint32_t argb = src[x];
-            // ARGB8888 (0xAARRGGBB) -> Android RGBA_8888 (0xAABBGGRR in little-endian uint32)
             uint32_t r = (argb >> 16) & 0xFF;
             uint32_t g = (argb >> 8) & 0xFF;
             uint32_t b = argb & 0xFF;
@@ -103,6 +122,33 @@ JNIEXPORT void JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeKey(JNIEnv*, jobject, jint vk, jboolean down) {
     std::lock_guard<std::mutex> lk(g_mutex);
     if (g_runner) g_runner->sendKey(static_cast<uint8_t>(vk & 0xFF), down == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeSetSpeedMult(JNIEnv*, jobject, jint mult) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (g_runner) g_runner->env().speed_mult = std::clamp(static_cast<int>(mult), 1, 4);
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeSetAudioPaused(JNIEnv*, jobject, jboolean paused) {
+    g_audio.setPaused(paused == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeSetSfxVolume(JNIEnv*, jobject, jfloat gain) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (g_runner) g_runner->env().audio_mixer.setMasterSfxGain(gain);
+}
+
+// Encodes BgmCommand as (action << 16) | (track & 0xFFFF), or 0 if queue empty.
+JNIEXPORT jint JNICALL
+Java_com_exteins_dk4_NativeBridge_nativePollBgmCommand(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return 0;
+    auto cmd = g_runner->env().audio_mixer.pollBgmCommand();
+    if (cmd.action == dk4::BgmCommand::NONE) return 0;
+    return (static_cast<jint>(cmd.action) << 16) | (static_cast<jint>(cmd.track) & 0xFFFF);
 }
 
 JNIEXPORT jstring JNICALL

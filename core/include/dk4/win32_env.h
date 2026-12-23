@@ -1,4 +1,6 @@
 #pragma once
+#include "dk4/audio_mixer.h"
+#include "dk4/font_renderer.h"
 #include "dk4/memory.h"
 #include "dk4/pe_loader.h"
 #include "dk4/x86_cpu.h"
@@ -239,11 +241,18 @@ public:
     uint32_t main_hwnd = 0;
     std::deque<WinMsg> msg_queue;
     uint8_t key_state[256] = {0};
+    uint8_t key_edge[256] = {0};
     int mouse_x = 320, mouse_y = 240;
+    int mouse_dx = 0, mouse_dy = 0;
     bool mouse_l = false, mouse_r = false;
     uint32_t empty_peek_count = 0;
     bool quit_posted = false;
     uint32_t quit_code = 0;
+
+    // Font renderer (CP949 Korean pixel font via stb_truetype)
+    FontRenderer font_renderer;
+    bool loadFontFile(const std::string& path) { return font_renderer.loadFromFile(path); }
+    bool loadFontMemory(const uint8_t* data, size_t len) { return font_renderer.loadFromMemory(data, len); }
 
     // DirectDraw
     uint32_t dd_vtable_1 = 0;
@@ -274,6 +283,10 @@ public:
     // GDI32
     std::unordered_map<uint32_t, GdiDC> dcs;
     std::unordered_map<uint32_t, GdiObject> gdi_objs;
+
+    // Audio mixer & BGM command queue (Milestone 4)
+    AudioMixer audio_mixer;
+    int speed_mult = 1; // 1x, 2x, 4x virtual clock speed multiplier
 
     // Audio state (koeicda + Koeidsnd)
     int cda_current_track = -1;

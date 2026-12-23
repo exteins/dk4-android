@@ -14,6 +14,9 @@ add_library(dk4core STATIC
     src/win32_user.cpp
     src/win32_gdi_ddraw.cpp
     src/win32_audio.cpp
+    src/audio_mixer.cpp
+    src/cp949_table.cpp
+    src/font_renderer.cpp
     src/png_writer.cpp
     src/runner.cpp
 )

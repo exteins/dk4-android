@@ -937,7 +937,19 @@ void Win32Env::initComVtables() {
     });
     uint32_t did_getstate = registerComStub("IDInputDev::GetDeviceState", [this](X86Cpu& c) {
         uint32_t cb = c.arg(1), ptr = c.arg(2);
-        if (ptr && cb > 0) mem.zeroBytes(ptr, cb);
+        if (ptr && cb > 0) {
+            mem.zeroBytes(ptr, cb);
+            // DIMOUSESTATE (16 bytes) or DIMOUSESTATE2 (20 bytes)
+            if (cb == 16 || cb == 20) {
+                mem.write32(ptr + 0, static_cast<uint32_t>(mouse_dx));
+                mem.write32(ptr + 4, static_cast<uint32_t>(mouse_dy));
+                mem.write32(ptr + 8, 0);
+                mem.write8(ptr + 12, mouse_l ? 0x80 : 0x00);
+                mem.write8(ptr + 13, mouse_r ? 0x80 : 0x00);
+                mouse_dx = 0;
+                mouse_dy = 0;
+            }
+        }
         c.hleReturn(0, 12);
     });
     uint32_t did_getdata = registerComStub("IDInputDev::GetDeviceData", [this](X86Cpu& c) {
@@ -1358,9 +1370,107 @@ void Win32Env::registerGdiDdrawApis() {
         }
         c.hleReturn(cr, 16);
     });
-    registerApi("gdi32.dll", "Polyline", [](X86Cpu& c) { c.hleReturn(1, 12); });
-    registerApi("gdi32.dll", "TextOutA", [](X86Cpu& c) {
-        // Basic stub for Milestone 1 & 2; Phase 5 wires bundled pixel TTF (Galmuri) CP949 renderer
+    registerApi("gdi32.dll", "Polyline", [this, getDcSurface](X86Cpu& c) {
+        uint32_t hdc = c.arg(0), lppt = c.arg(1), cpt = c.arg(2);
+        DDrawSurface s; bool bu = false; const uint32_t* pal = nullptr;
+        if (lppt && cpt >= 2 && getDcSurface(hdc, s, bu, pal)) {
+            uint8_t* base = mem.ptr(s.guest_pixels, s.pixel_buf_size);
+            auto dcit = dcs.find(hdc);
+            uint32_t cr = 0x00FFFFFFu;
+            if (dcit != dcs.end() && dcit->second.selected_pen) {
+                auto pit = gdi_objs.find(dcit->second.selected_pen);
+                if (pit != gdi_objs.end()) cr = pit->second.color;
+            }
+            uint32_t argb = 0xFF000000u | ((cr & 0xFF) << 16) | (cr & 0xFF00) | ((cr >> 16) & 0xFF);
+            uint32_t px = argbToPixel(s, argb);
+            auto plot = [&](int x, int y) {
+                if (!base || x < 0 || y < 0 || x >= s.width || y >= s.height) return;
+                int ry = bu ? (s.height - 1 - y) : y;
+                uint8_t* row = base + ry * s.pitch;
+                if (s.bpp == 16) reinterpret_cast<uint16_t*>(row)[x] = static_cast<uint16_t>(px);
+                else if (s.bpp == 32) reinterpret_cast<uint32_t*>(row)[x] = argb & 0x00FFFFFFu;
+                else if (s.bpp == 24) { row[x*3]=argb&0xFF; row[x*3+1]=(argb>>8)&0xFF; row[x*3+2]=(argb>>16)&0xFF; }
+            };
+            for (uint32_t i = 0; i + 1 < cpt; ++i) {
+                int x0 = static_cast<int32_t>(mem.read32(lppt + i * 8));
+                int y0 = static_cast<int32_t>(mem.read32(lppt + i * 8 + 4));
+                int x1 = static_cast<int32_t>(mem.read32(lppt + (i + 1) * 8));
+                int y1 = static_cast<int32_t>(mem.read32(lppt + (i + 1) * 8 + 4));
+                int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+                int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+                int err = dx + dy;
+                while (true) {
+                    plot(x0, y0);
+                    if (x0 == x1 && y0 == y1) break;
+                    int e2 = 2 * err;
+                    if (e2 >= dy) { err += dy; x0 += sx; }
+                    if (e2 <= dx) { err += dx; y0 += sy; }
+                }
+            }
+        }
+        c.hleReturn(1, 12);
+    });
+    registerApi("gdi32.dll", "TextOutA", [this, getDcSurface](X86Cpu& c) {
+        // (hdc, x, y, lpString, c) -> 20 bytes
+        uint32_t hdc = c.arg(0);
+        int start_x = static_cast<int32_t>(c.arg(1));
+        int start_y = static_cast<int32_t>(c.arg(2));
+        uint32_t str_ptr = c.arg(3);
+        int str_len = static_cast<int32_t>(c.arg(4));
+
+        DDrawSurface s; bool bu = false; const uint32_t* pal = nullptr;
+        auto dcit = dcs.find(hdc);
+        if (dcit == dcs.end() || !str_ptr || str_len <= 0 || !font_renderer.isLoaded() || !getDcSurface(hdc, s, bu, pal)) {
+            c.hleReturn(1, 20);
+            return;
+        }
+        uint8_t* base = mem.ptr(s.guest_pixels, s.pixel_buf_size);
+        const uint8_t* raw_str = mem.ptr(str_ptr, static_cast<uint32_t>(str_len));
+        if (!base || !raw_str) { c.hleReturn(1, 20); return; }
+
+        int font_h = 12;
+        if (dcit->second.selected_font) {
+            auto fit = gdi_objs.find(dcit->second.selected_font);
+            if (fit != gdi_objs.end() && fit->second.font_height > 0) font_h = fit->second.font_height;
+        }
+        uint32_t cr = dcit->second.text_color;
+        uint32_t fg_argb = 0xFF000000u | ((cr & 0xFF) << 16) | (cr & 0xFF00) | ((cr >> 16) & 0xFF);
+        uint32_t fg_px = argbToPixel(s, fg_argb);
+
+        auto cps = decodeCp949(raw_str, static_cast<size_t>(str_len));
+        int ascent = font_renderer.getAscent(font_h);
+        int pen_x = start_x;
+        int baseline_y = start_y + ascent;
+
+        for (uint32_t cp : cps) {
+            const GlyphBitmap* g = font_renderer.getGlyph(cp, font_h);
+            if (!g) continue;
+            for (int gy = 0; gy < g->h; ++gy) {
+                int dy = baseline_y + g->yoff + gy;
+                if (dy < 0 || dy >= s.height) continue;
+                int ry = bu ? (s.height - 1 - dy) : dy;
+                uint8_t* row = base + ry * s.pitch;
+                for (int gx = 0; gx < g->w; ++gx) {
+                    uint8_t a = g->alpha[static_cast<size_t>(gy * g->w + gx)];
+                    if (a < 96) continue; // crisp 90s pixel threshold
+                    int dx = pen_x + g->xoff + gx;
+                    if (dx < 0 || dx >= s.width) continue;
+                    if (s.bpp == 16) reinterpret_cast<uint16_t*>(row)[dx] = static_cast<uint16_t>(fg_px);
+                    else if (s.bpp == 32) reinterpret_cast<uint32_t*>(row)[dx] = fg_argb & 0x00FFFFFFu;
+                    else if (s.bpp == 24) {
+                        row[dx*3+0] = static_cast<uint8_t>(fg_argb & 0xFF);
+                        row[dx*3+1] = static_cast<uint8_t>((fg_argb >> 8) & 0xFF);
+                        row[dx*3+2] = static_cast<uint8_t>((fg_argb >> 16) & 0xFF);
+                    } else if (s.bpp == 8) {
+                        row[dx] = static_cast<uint8_t>(fg_px);
+                    }
+                }
+            }
+            pen_x += g->advance;
+        }
+        if (dcit->second.ddraw_surface == primary_surface && primary_surface) {
+            presentSurface(surfaces[primary_surface]);
+        }
         c.hleReturn(1, 20);
     });
 }

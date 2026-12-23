@@ -7,7 +7,13 @@ object NativeBridge {
         System.loadLibrary("dk4android")
     }
 
+    const val BGM_PLAY = 1
+    const val BGM_STOP = 2
+    const val BGM_PAUSE = 3
+    const val BGM_RESUME = 4
+
     external fun nativeLoadGame(gameDir: String): Boolean
+    external fun nativeLoadFont(fontBytes: ByteArray): Boolean
     external fun nativeStepFrame(maxInsns: Int): Boolean
     external fun nativeGetFbWidth(): Int
     external fun nativeGetFbHeight(): Int
@@ -15,5 +21,9 @@ object NativeBridge {
     external fun nativeMouseMove(x: Int, y: Int)
     external fun nativeMouseButton(button: Int, down: Boolean)
     external fun nativeKey(vk: Int, down: Boolean)
+    external fun nativeSetSpeedMult(mult: Int)
+    external fun nativeSetAudioPaused(paused: Boolean)
+    external fun nativeSetSfxVolume(gain: Float)
+    external fun nativePollBgmCommand(): Int
     external fun nativeGetFault(): String
 }

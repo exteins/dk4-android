@@ -3,17 +3,34 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
+
+struct ScriptEvent {
+    enum Type { CLICK_L, CLICK_R, KEY, DUMP_PNG };
+    Type type;
+    uint64_t frame = 0; // non-black frame trigger
+    int x = 0;
+    int y = 0;
+    uint8_t vk = 0;
+    std::string path;
+    bool fired = false;
+};
 
 static void printUsage(const char* prog) {
     std::printf(
         "Usage: %s --game-dir <path> [options]\n"
         "Options:\n"
         "  --exe <name>          Executable filename (default: DH4PK.exe)\n"
+        "  --font <path>         Path to Korean TTF font (e.g. Galmuri11.ttf)\n"
         "  --max-steps <N>       Max stepFrame iterations (default: 400)\n"
         "  --insns-per-step <N>  Max instructions per step (default: 2000000)\n"
-        "  --dump-png <path>     Save framebuffer PNG when non-black frame renders or at end\n"
+        "  --dump-png <path>     Save final framebuffer PNG\n"
+        "  --dump-at <F:path>    Save framebuffer PNG when non-black frame reaches F\n"
+        "  --click <F:X:Y>       Left-click at (X,Y) when non-black frame reaches F (held for 3 steps)\n"
+        "  --rclick <F:X:Y>      Right-click at (X,Y) when non-black frame reaches F\n"
+        "  --key <F:VK>          Press virtual key VK (decimal or 0x hex) at non-black frame F\n"
         "  --stop-at-winmain     Stop as soon as WinMain is entered (Milestone 1)\n"
-        "  --stop-at-frame <N>   Stop after N non-black frames are presented (Milestone 2)\n"
+        "  --stop-at-frame <N>   Stop after N non-black frames are presented\n"
         "  --trace-api           Log every HLE API call\n",
         prog);
 }
@@ -21,24 +38,48 @@ static void printUsage(const char* prog) {
 int main(int argc, char** argv) {
     std::string game_dir;
     std::string exe_name = "DH4PK.exe";
+    std::string font_path;
     std::string dump_png;
     int max_steps = 400;
     uint32_t insns_per_step = 2000000;
     bool stop_at_winmain = false;
     uint64_t stop_at_frame = 0;
     bool trace_api = false;
+    std::vector<ScriptEvent> events;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--game-dir" && i + 1 < argc) game_dir = argv[++i];
         else if (a == "--exe" && i + 1 < argc) exe_name = argv[++i];
+        else if (a == "--font" && i + 1 < argc) font_path = argv[++i];
         else if (a == "--dump-png" && i + 1 < argc) dump_png = argv[++i];
         else if (a == "--max-steps" && i + 1 < argc) max_steps = std::atoi(argv[++i]);
         else if (a == "--insns-per-step" && i + 1 < argc) insns_per_step = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         else if (a == "--stop-at-winmain") stop_at_winmain = true;
         else if (a == "--stop-at-frame" && i + 1 < argc) stop_at_frame = std::strtoull(argv[++i], nullptr, 10);
         else if (a == "--trace-api") trace_api = true;
-        else if (a == "--help" || a == "-h") { printUsage(argv[0]); return 0; }
+        else if ((a == "--click" || a == "--rclick") && i + 1 < argc) {
+            std::string spec = argv[++i];
+            unsigned long long f = 0; int x = 0, y = 0;
+            if (std::sscanf(spec.c_str(), "%llu:%d:%d", &f, &x, &y) == 3) {
+                events.push_back({a == "--click" ? ScriptEvent::CLICK_L : ScriptEvent::CLICK_R, f, x, y, 0, "", false});
+            }
+        } else if (a == "--key" && i + 1 < argc) {
+            std::string spec = argv[++i];
+            auto sep = spec.find(':');
+            if (sep != std::string::npos) {
+                uint64_t f = std::strtoull(spec.substr(0, sep).c_str(), nullptr, 10);
+                uint32_t vk = static_cast<uint32_t>(std::strtoul(spec.substr(sep + 1).c_str(), nullptr, 0));
+                events.push_back({ScriptEvent::KEY, f, 0, 0, static_cast<uint8_t>(vk), "", false});
+            }
+        } else if (a == "--dump-at" && i + 1 < argc) {
+            std::string spec = argv[++i];
+            auto sep = spec.find(':');
+            if (sep != std::string::npos) {
+                uint64_t f = std::strtoull(spec.substr(0, sep).c_str(), nullptr, 10);
+                events.push_back({ScriptEvent::DUMP_PNG, f, 0, 0, 0, spec.substr(sep + 1), false});
+            }
+        } else if (a == "--help" || a == "-h") { printUsage(argv[0]); return 0; }
         else { std::fprintf(stderr, "Unknown arg: %s\n", a.c_str()); return 1; }
     }
 
@@ -55,11 +96,62 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (!font_path.empty()) {
+        if (runner.loadFontFile(font_path)) {
+            std::printf("[FONT] Loaded Korean pixel font: %s\n", font_path.c_str());
+        } else {
+            std::fprintf(stderr, "[FONT] Warning: failed to load %s\n", font_path.c_str());
+        }
+    }
+
     bool reported_winmain = false;
     uint64_t non_black_frames = 0;
     uint64_t last_frame_counter = 0;
 
+    // Active held input countdowns (so DirectInput polling reliably catches press & release!)
+    int hold_l_steps = 0;
+    int hold_r_steps = 0;
+    int hold_key_steps = 0;
+    uint8_t held_vk = 0;
+
     for (int s = 0; s < max_steps; ++s) {
+        // Release held inputs after hold duration
+        if (hold_l_steps > 0 && --hold_l_steps == 0) runner.sendMouseButton(0, false);
+        if (hold_r_steps > 0 && --hold_r_steps == 0) runner.sendMouseButton(1, false);
+        if (hold_key_steps > 0 && --hold_key_steps == 0) runner.sendKey(held_vk, false);
+
+        // Fire scripted events scheduled at current non_black_frames
+        for (auto& ev : events) {
+            if (!ev.fired && non_black_frames >= ev.frame) {
+                ev.fired = true;
+                if (ev.type == ScriptEvent::CLICK_L) {
+                    std::printf("[INPUT] Frame %llu: Left-Click (%d, %d)\n",
+                                static_cast<unsigned long long>(non_black_frames), ev.x, ev.y);
+                    runner.sendMouseMove(ev.x, ev.y);
+                    runner.sendMouseButton(0, true);
+                    hold_l_steps = 4;
+                } else if (ev.type == ScriptEvent::CLICK_R) {
+                    std::printf("[INPUT] Frame %llu: Right-Click (%d, %d)\n",
+                                static_cast<unsigned long long>(non_black_frames), ev.x, ev.y);
+                    runner.sendMouseMove(ev.x, ev.y);
+                    runner.sendMouseButton(1, true);
+                    hold_r_steps = 4;
+                } else if (ev.type == ScriptEvent::KEY) {
+                    std::printf("[INPUT] Frame %llu: Key 0x%02X\n",
+                                static_cast<unsigned long long>(non_black_frames), ev.vk);
+                    held_vk = ev.vk;
+                    runner.sendKey(ev.vk, true);
+                    hold_key_steps = 4;
+                } else if (ev.type == ScriptEvent::DUMP_PNG) {
+                    if (runner.dumpFramebufferPng(ev.path)) {
+                        std::printf("[PNG] Frame %llu: Saved %s\n",
+                                    static_cast<unsigned long long>(non_black_frames), ev.path.c_str());
+                    }
+                }
+                std::fflush(stdout);
+            }
+        }
+
         runner.stepFrame(insns_per_step);
         auto st = runner.stats();
 
@@ -75,12 +167,14 @@ int main(int argc, char** argv) {
             last_frame_counter = st.frames;
             if (runner.env().hasNonBlackFrame()) {
                 non_black_frames++;
-                std::printf("[FRAME] #%llu (non-black #%llu) %dx%d at insn=%llu\n",
-                            static_cast<unsigned long long>(st.frames),
-                            static_cast<unsigned long long>(non_black_frames),
-                            runner.env().fbWidth(), runner.env().fbHeight(),
-                            static_cast<unsigned long long>(st.total_insns));
-                std::fflush(stdout);
+                if (non_black_frames <= 10 || (non_black_frames % 25) == 0) {
+                    std::printf("[FRAME] #%llu (non-black #%llu) %dx%d at insn=%llu\n",
+                                static_cast<unsigned long long>(st.frames),
+                                static_cast<unsigned long long>(non_black_frames),
+                                runner.env().fbWidth(), runner.env().fbHeight(),
+                                static_cast<unsigned long long>(st.total_insns));
+                    std::fflush(stdout);
+                }
                 if (stop_at_frame > 0 && non_black_frames >= stop_at_frame) {
                     break;
                 }

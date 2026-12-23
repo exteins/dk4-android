@@ -67,6 +67,7 @@ void Win32Env::reset() {
     dcs.clear();
     gdi_objs.clear();
 
+    audio_mixer.reset();
     cda_current_track = -1;
     cda_playing = false;
     cda_paused = false;
@@ -413,6 +414,8 @@ void Win32Env::postMessage(uint32_t hwnd, uint32_t msg, uint32_t wparam, uint32_
 }
 
 void Win32Env::setMousePos(int x, int y) {
+    mouse_dx += (x - mouse_x);
+    mouse_dy += (y - mouse_y);
     mouse_x = x;
     mouse_y = y;
     uint32_t lparam = (static_cast<uint32_t>(y & 0xFFFF) << 16) | static_cast<uint32_t>(x & 0xFFFF);
@@ -423,10 +426,12 @@ void Win32Env::setMousePos(int x, int y) {
 void Win32Env::setMouseButton(int button, bool down) {
     uint32_t lparam = (static_cast<uint32_t>(mouse_y & 0xFFFF) << 16) | static_cast<uint32_t>(mouse_x & 0xFFFF);
     if (button == 0) {
+        if (down && !mouse_l) key_edge[0x01] = 1;
         mouse_l = down;
         key_state[0x01] = down ? 0x80 : 0x00;
         postMessage(main_hwnd, down ? 0x0201u : 0x0202u, down ? 0x0001u : 0u, lparam);
     } else if (button == 1) {
+        if (down && !mouse_r) key_edge[0x02] = 1;
         mouse_r = down;
         key_state[0x02] = down ? 0x80 : 0x00;
         postMessage(main_hwnd, down ? 0x0204u : 0x0205u, down ? 0x0002u : 0u, lparam);
@@ -434,6 +439,7 @@ void Win32Env::setMouseButton(int button, bool down) {
 }
 
 void Win32Env::setKeyState(uint8_t vk, bool down) {
+    if (down && !(key_state[vk] & 0x80)) key_edge[vk] = 1;
     key_state[vk] = down ? 0x80 : 0x00;
     postMessage(main_hwnd, down ? 0x0100u : 0x0101u, vk, down ? 1u : 0xC0000001u);
 }

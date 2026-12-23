@@ -1,0 +1,43 @@
+name: Build DK4 Runner (Linux Harness + Android APK)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-linux-harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure & Build Linux Harness
+        run: |
+          cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+          ./build/dk4_harness --help
+
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - name: Build Debug & Release APKs
+        run: gradle assembleDebug assembleRelease
+      - name: Check APK Size
+        run: ls -lh app/build/outputs/apk/release/*.apk app/build/outputs/apk/debug/*.apk
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dk4-android-apks
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/debug/*.apk

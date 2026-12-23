@@ -6,6 +6,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../../core ${CMAKE_CURRENT_BI
 
 add_library(dk4android SHARED
     jni_bridge.cpp
+    aaudio_output.cpp
 )
 
 target_link_libraries(dk4android PRIVATE
