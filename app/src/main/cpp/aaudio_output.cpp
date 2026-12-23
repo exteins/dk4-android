@@ -2,6 +2,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <cstring>
+#include <type_traits>
 
 #define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, "DK4Audio", __VA_ARGS__)
 #define ALOGW(...) __android_log_print(ANDROID_LOG_WARN, "DK4Audio", __VA_ARGS__)
@@ -50,7 +51,8 @@ AAudioFns g_aa;
 bool loadAAudioFns(void* lib) {
     if (!lib) return false;
     auto sym = [&](auto& dst, const char* name) -> bool {
-        dst = reinterpret_cast<decltype(dst)>(dlsym(lib, name));
+        using FnPtr = std::remove_reference_t<decltype(dst)>;
+        dst = reinterpret_cast<FnPtr>(dlsym(lib, name));
         return dst != nullptr;
     };
     return sym(g_aa.createBuilder, "AAudio_createStreamBuilder") &&
