@@ -1859,6 +1859,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             Dk4Action.OCEAN_SAIL_TOGGLE -> if (down) clickGuestPoint(612, 444)
             Dk4Action.QUICK_SAVE -> if (down) quickSaveSlot1()
             Dk4Action.QUICK_LOAD -> if (down) quickLoadLatest()
+            Dk4Action.PORT_QUICK_MENU -> if (down) openPortQuickActions()
+            Dk4Action.AUTO_SAIL_MENU -> if (down) openAutoSailPicker()
+            Dk4Action.SCENARIO_GUIDE -> if (down) openScenarioGuide()
             Dk4Action.CYCLE_SPEED -> if (down) cycleSpeed()
             Dk4Action.TOGGLE_STICK_MODE -> if (down) {
                 setStickKeyboardMode(!stickKeyboardMode)
