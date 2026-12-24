@@ -22,6 +22,14 @@ class VirtualStickView(
     private val onAxisChanged: (x: Float, y: Float) -> Unit
 ) : View(context) {
 
+    var keyboardMode: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     private var normX = 0f
     private var normY = 0f
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -35,6 +43,11 @@ class VirtualStickView(
         style = Paint.Style.STROKE
         strokeWidth = 3f
     }
+    private val ringStrokeKeyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC48C8B8.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+    }
     private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x44C8A85A
         style = Paint.Style.STROKE
@@ -44,28 +57,52 @@ class VirtualStickView(
         color = 0xCCD4B260.toInt()
         style = Paint.Style.FILL
     }
+    private val knobKeyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC36A89B.toInt()
+        style = Paint.Style.FILL
+    }
     private val knobStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFF3CC.toInt()
         style = Paint.Style.STROKE
         strokeWidth = 2.5f
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xAAFFF8DC.toInt()
+        textAlign = Paint.Align.CENTER
+        textSize = 22f
     }
 
     override fun onDraw(canvas: Canvas) {
         val cx = width * 0.5f
         val cy = height * 0.5f
         val radius = min(cx, cy) * 0.86f
-        val knobR = radius * 0.38f
-        val maxTravel = radius - knobR * 0.7f
+        val knobR = radius * 0.36f
+        val maxTravel = radius - knobR * 0.72f
 
         canvas.drawCircle(cx, cy, radius, ringPaint)
-        canvas.drawCircle(cx, cy, radius, ringStrokePaint)
+        canvas.drawCircle(cx, cy, radius, if (keyboardMode) ringStrokeKeyPaint else ringStrokePaint)
         canvas.drawLine(cx - radius * 0.45f, cy, cx + radius * 0.45f, cy, crossPaint)
         canvas.drawLine(cx, cy - radius * 0.45f, cx, cy + radius * 0.45f, crossPaint)
 
+        if (keyboardMode) {
+            // Subtle diagonal compass ticks for 8-way ship steering / keyboard cursor
+            val d1 = radius * 0.56f
+            val d2 = radius * 0.74f
+            canvas.drawLine(cx - d1, cy - d1, cx - d2, cy - d2, crossPaint)
+            canvas.drawLine(cx + d1, cy - d1, cx + d2, cy - d2, crossPaint)
+            canvas.drawLine(cx - d1, cy + d1, cx - d2, cy + d2, crossPaint)
+            canvas.drawLine(cx + d1, cy + d1, cx + d2, cy + d2, crossPaint)
+        }
+
         val kx = cx + normX * maxTravel
         val ky = cy + normY * maxTravel
-        canvas.drawCircle(kx, ky, knobR, knobPaint)
+        canvas.drawCircle(kx, ky, knobR, if (keyboardMode) knobKeyPaint else knobPaint)
         canvas.drawCircle(kx, ky, knobR, knobStrokePaint)
+
+        labelPaint.textSize = (knobR * 0.62f).coerceIn(14f, 26f)
+        val badge = if (keyboardMode) "항해" else "커서"
+        val baseline = ky - (labelPaint.descent() + labelPaint.ascent()) * 0.5f
+        canvas.drawText(badge, kx, baseline, labelPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -126,10 +163,76 @@ class VirtualStickView(
 }
 
 /**
+ * Converts normalized (-1..1, -1..1) stick / D-pad axes into DH4PK's native 8-way
+ * keyboard directional keys (VK_NUMPAD8/2/4/6 = North/South/West/East).
+ * Uses a 0.25 deadzone and generous diagonal zone (cos 67.5° ≈ 0.383) so ship steering
+ * and keyboard menu navigation feel crisp without accidental drift.
+ */
+class KeyboardDirectionDriver(
+    private val sendKey: (vk: Int, down: Boolean) -> Unit
+) {
+    companion object {
+        const val VK_NUMPAD8 = 0x68 // Up / North
+        const val VK_NUMPAD2 = 0x62 // Down / South
+        const val VK_NUMPAD4 = 0x64 // Left / West
+        const val VK_NUMPAD6 = 0x66 // Right / East
+        private const val DEADZONE = 0.25f
+        private const val DIAG_THRESHOLD = 0.38f
+    }
+
+    private var upHeld = false
+    private var downHeld = false
+    private var leftHeld = false
+    private var rightHeld = false
+
+    fun update(ax: Float, ay: Float) {
+        val mag = hypot(ax, ay)
+        var wantUp = false
+        var wantDown = false
+        var wantLeft = false
+        var wantRight = false
+
+        if (mag >= DEADZONE) {
+            val nx = ax / mag
+            val ny = ay / mag
+            if (ny < -DIAG_THRESHOLD) wantUp = true
+            else if (ny > DIAG_THRESHOLD) wantDown = true
+            if (nx < -DIAG_THRESHOLD) wantLeft = true
+            else if (nx > DIAG_THRESHOLD) wantRight = true
+        }
+
+        // Release old keys before pressing opposite keys
+        if (upHeld && !wantUp) { upHeld = false; sendKey(VK_NUMPAD8, false) }
+        if (downHeld && !wantDown) { downHeld = false; sendKey(VK_NUMPAD2, false) }
+        if (leftHeld && !wantLeft) { leftHeld = false; sendKey(VK_NUMPAD4, false) }
+        if (rightHeld && !wantRight) { rightHeld = false; sendKey(VK_NUMPAD6, false) }
+
+        if (!upHeld && wantUp) { upHeld = true; sendKey(VK_NUMPAD8, true) }
+        if (!downHeld && wantDown) { downHeld = true; sendKey(VK_NUMPAD2, true) }
+        if (!leftHeld && wantLeft) { leftHeld = true; sendKey(VK_NUMPAD4, true) }
+        if (!rightHeld && wantRight) { rightHeld = true; sendKey(VK_NUMPAD6, true) }
+    }
+
+    fun releaseAll() {
+        update(0f, 0f)
+    }
+}
+
+/**
  * Helper for creating uniform nautical-styled touch buttons with reliable press/release capture
  * (never leaves a held button stuck when finger slides off or cancels).
  */
 object MobilePadUi {
+
+    fun makeBg(context: Context, fillColor: Int, strokeColor: Int, radiusDp: Float = 8f): GradientDrawable {
+        val d = context.resources.displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusDp * d
+            setColor(fillColor)
+            setStroke((1.3f * d).toInt().coerceAtLeast(1), strokeColor)
+        }
+    }
 
     fun makePadButton(
         context: Context,
@@ -137,36 +240,29 @@ object MobilePadUi {
         bgColor: Int = 0xAA162436.toInt(),
         pressedColor: Int = 0xDDC89E44.toInt(),
         strokeColor: Int = 0xBBC8A85A.toInt(),
-        textSizeSp: Float = 12f,
-        minWidthDp: Int = 58,
-        minHeightDp: Int = 40,
+        textSizeSp: Float = 11f,
+        minWidthDp: Int = 50,
+        minHeightDp: Int = 32,
+        padHDp: Int = 6,
+        padVDp: Int = 4,
         onPressChange: ((Boolean) -> Unit)? = null,
         onClick: (() -> Unit)? = null
     ): TextView {
         val d = context.resources.displayMetrics.density
-        val normalBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 10f * d
-            setColor(bgColor)
-            setStroke((1.5f * d).toInt().coerceAtLeast(1), strokeColor)
-        }
-        val downBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 10f * d
-            setColor(pressedColor)
-            setStroke((1.5f * d).toInt().coerceAtLeast(1), 0xFFFFF0B8.toInt())
-        }
+        val normalBg = makeBg(context, bgColor, strokeColor)
+        val downBg = makeBg(context, pressedColor, 0xFFFFF0B8.toInt())
 
         return TextView(context).apply {
             text = label
             textSize = textSizeSp
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
+            maxLines = 1
             background = normalBg
             minWidth = (minWidthDp * d).toInt()
             minHeight = (minHeightDp * d).toInt()
-            val padH = (10 * d).toInt()
-            val padV = (6 * d).toInt()
+            val padH = (padHDp * d).toInt()
+            val padV = (padVDp * d).toInt()
             setPadding(padH, padV, padH, padV)
 
             if (onPressChange != null) {

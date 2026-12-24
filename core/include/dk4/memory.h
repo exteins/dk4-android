@@ -154,6 +154,8 @@ public:
     uint32_t allocStaticBytes(const void* data, uint32_t len, uint32_t align = 4);
 
 private:
+    friend class Dk4Runner;
+
     struct Block {
         uint32_t addr;
         uint32_t size;

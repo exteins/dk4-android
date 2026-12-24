@@ -35,6 +35,8 @@ public:
     void sendKey(uint8_t vk, bool down);
 
     bool dumpFramebufferPng(const std::string& path) const;
+    bool saveState(const std::string& path);
+    bool loadState(const std::string& path);
 
     StepStats stats() const;
     const std::string& lastError() const { return last_error_; }

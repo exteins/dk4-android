@@ -1,6 +1,7 @@
 package com.exteins.dk4
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -23,12 +24,17 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -39,6 +45,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val REQ_PICK_FOLDER = 1001
         private const val PREFS_NAME = "dk4_prefs"
         private const val LONG_PRESS_MS = 420L
+
+        // Win32 Virtual-Key codes verified against DH4PK.exe (0x0051C0C0)
+        private const val VK_TAB = 0x09
+        private const val VK_RETURN = 0x0D
+        private const val VK_ESCAPE = 0x1B
+        private const val VK_SPACE = 0x20
+        private const val VK_LEFT = 0x25    // Ocean sail rotate CCW
+        private const val VK_UP = 0x26
+        private const val VK_RIGHT = 0x27   // Ocean sail rotate CW
+        private const val VK_DOWN = 0x28
+        private const val VK_SUBTRACT = 0x6D // Prev focus (Shift+Tab equivalent)
+        private const val VK_F1 = 0x70      // 항로도 (Sea Chart)
+        private const val VK_F2 = 0x71      // 갑판 (Deck)
+        private const val VK_F3 = 0x72      // 정보 (Info)
+        private const val VK_F4 = 0x73      // 선원편성 (Crew)
+        private const val VK_F5 = 0x74      // 기능 (System/Save)
     }
 
     private lateinit var rootLayout: FrameLayout
@@ -50,21 +72,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var drawerToggleBtn: TextView
     private lateinit var virtualStick: VirtualStickView
 
-    private lateinit var touchModeBtn: TextView
-    private lateinit var drawerTouchModeBtn: TextView
-    private lateinit var drawerPadToggleBtn: TextView
+    // Dynamic state-reflective buttons
+    private lateinit var stickModeBtn: TextView
     private lateinit var speedBtn: TextView
+    private lateinit var confirmActionBtn: TextView
+    private lateinit var cancelActionBtn: TextView
+    private lateinit var drawerPadToggleBtn: TextView
+    private lateinit var drawerTouchModeBtn: TextView
+    private lateinit var drawerFilterBtn: TextView
     private lateinit var drawerSpeedBtn: TextView
-    private lateinit var bgmBtn: TextView
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
     private val forceRedraw = AtomicBoolean(true)
+    private val stateBusy = AtomicBoolean(false)
     private var gameThread: Thread? = null
 
     private var gameBitmap: Bitmap? = null
-    private val drawPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val drawPaint = Paint()
     private val dstRect = RectF()
     private val srcRect = Rect()
     @Volatile private var drawLeft = 0f
@@ -78,19 +104,38 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     @Volatile private var showVirtualCursor = false
     @Volatile private var virtualLeftDown = false
 
-    // Unified stick axes (virtual stick + Bluetooth controller left stick / hat)
+    // Unified stick/gamepad axes
     @Volatile private var vStickX = 0f
     @Volatile private var vStickY = 0f
     @Volatile private var hwStickX = 0f
     @Volatile private var hwStickY = 0f
+    @Volatile private var hwRightStickX = 0f
+    @Volatile private var hwRightStickY = 0f
     @Volatile private var hwHatX = 0f
     @Volatile private var hwHatY = 0f
+    @Volatile private var hwDpadUp = false
+    @Volatile private var hwDpadDown = false
+    @Volatile private var hwDpadLeft = false
+    @Volatile private var hwDpadRight = false
     @Volatile private var hwPrecisionMod = false
+    @Volatile private var hwR2WasDown = false
 
-    // Touch gesture tracking (UI thread only)
+    private val keyDirDriver = KeyboardDirectionDriver { vk, down ->
+        NativeBridge.nativeKey(vk, down)
+    }
+
+    // Persisted UI / Remaster settings
+    @Volatile private var stickKeyboardMode = true // true = 항해/키보드 (8-way), false = 마우스 커서
     private var trackpadMode = false
     private var padVisible = true
+    private var crispPixelMode = true
     private var drawerExpanded = false
+    @Volatile private var speedMult = 1
+    private var bgmVolumePct = 80
+    private var sfxVolumePct = 100
+    private var bgmMuted = false
+
+    // Touch gesture tracking (UI thread only)
     private var touchDownX = 0f
     private var touchDownY = 0f
     private var touchLastX = 0f
@@ -102,8 +147,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var longPressRunnable: Runnable? = null
 
     private var gameDir: File? = null
-    @Volatile private var speedMult = 1
-    private var bgmMuted = false
     private var mediaPlayer: MediaPlayer? = null
     private var currentBgmTrack = -1
 
@@ -113,10 +156,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         hideSystemUi()
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        stickKeyboardMode = prefs.getBoolean("stick_keyboard_mode", true)
         trackpadMode = prefs.getBoolean("trackpad_mode", false)
         padVisible = prefs.getBoolean("pad_visible", true)
+        crispPixelMode = prefs.getBoolean("crisp_pixel_mode", true)
         bgmMuted = prefs.getBoolean("bgm_muted", false)
-        showVirtualCursor = trackpadMode
+        bgmVolumePct = prefs.getInt("bgm_volume_pct", 80).coerceIn(0, 100)
+        sfxVolumePct = prefs.getInt("sfx_volume_pct", 100).coerceIn(0, 100)
+        showVirtualCursor = trackpadMode || !stickKeyboardMode
+        drawPaint.isFilterBitmap = !crispPixelMode
 
         val d = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * d).toInt()
@@ -135,236 +183,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
-        // --- Left Letterbox Margin Pad (Virtual 360 Stick + Cursor Mode Toggle) ---
-        leftPadContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
-            setPadding(dp(8), dp(8), dp(8), dp(14))
-        }
-
-        touchModeBtn = MobilePadUi.makePadButton(
-            this,
-            label = if (trackpadMode) "커서 모드" else "직접 터치",
-            textSizeSp = 11f,
-            minWidthDp = 82,
-            minHeightDp = 34,
-            onClick = { setTouchMode(!trackpadMode) }
-        )
-        leftPadContainer.addView(
-            touchModeBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-        )
-
-        virtualStick = VirtualStickView(this) { ax, ay ->
-            vStickX = ax
-            vStickY = ay
-            if (ax != 0f || ay != 0f) {
-                showVirtualCursor = true
-            }
-        }
-        leftPadContainer.addView(
-            virtualStick,
-            LinearLayout.LayoutParams(dp(116), dp(116))
-        )
-
-        rootLayout.addView(
-            leftPadContainer,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.START
-            )
-        )
-
-        // --- Right Letterbox Margin Action Pad (ESC / Speed + Large L-Click / R-Click) ---
-        rightPadContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END or Gravity.BOTTOM
-            setPadding(dp(8), dp(8), dp(10), dp(14))
-        }
-
-        val topActionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-        }
-        val escBtn = MobilePadUi.makePadButton(
-            this,
-            label = "ESC",
-            textSizeSp = 11f,
-            minWidthDp = 46,
-            minHeightDp = 34,
-            onPressChange = { down -> NativeBridge.nativeKey(0x1B, down) }
-        )
-        speedBtn = MobilePadUi.makePadButton(
-            this,
-            label = "${speedMult}x",
-            textSizeSp = 11f,
-            minWidthDp = 44,
-            minHeightDp = 34,
-            onClick = { cycleSpeed() }
-        )
-        topActionRow.addView(
-            escBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(6) }
-        )
-        topActionRow.addView(
-            speedBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-        rightPadContainer.addView(
-            topActionRow,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-        )
-
-        val rClickBtn = MobilePadUi.makePadButton(
-            this,
-            label = "취소 (우)",
-            bgColor = 0xAA3A1820.toInt(),
-            pressedColor = 0xDDD04A4A.toInt(),
-            strokeColor = 0xCCE08070.toInt(),
-            textSizeSp = 13f,
-            minWidthDp = 96,
-            minHeightDp = 46,
-            onPressChange = { down ->
-                if (down) syncCursorToGuest()
-                NativeBridge.nativeMouseButton(1, down)
-            }
-        )
-        rightPadContainer.addView(
-            rClickBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-        )
-
-        val lClickBtn = MobilePadUi.makePadButton(
-            this,
-            label = "확인 (좌)",
-            bgColor = 0xAA1B334D.toInt(),
-            pressedColor = 0xDDD8A838.toInt(),
-            strokeColor = 0xFFE6C86E.toInt(),
-            textSizeSp = 14f,
-            minWidthDp = 96,
-            minHeightDp = 54,
-            onPressChange = { down ->
-                virtualLeftDown = down
-                if (down) syncCursorToGuest()
-                NativeBridge.nativeMouseButton(0, down)
-            }
-        )
-        rightPadContainer.addView(
-            lClickBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-
-        rootLayout.addView(
-            rightPadContainer,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.END
-            )
-        )
-
-        // --- Top-Right Collapsible System Drawer (◀) ---
-        val drawerBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL or Gravity.END
-            setPadding(dp(6), dp(6), dp(8), dp(6))
-        }
-
-        drawerItemsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-        }
-
-        drawerPadToggleBtn = MobilePadUi.makePadButton(
-            this,
-            label = if (padVisible) "패드 ON" else "패드 OFF",
-            textSizeSp = 11f,
-            minWidthDp = 58,
-            minHeightDp = 32,
-            onClick = { setPadVisible(!padVisible) }
-        )
-        drawerTouchModeBtn = MobilePadUi.makePadButton(
-            this,
-            label = if (trackpadMode) "커서" else "직접",
-            textSizeSp = 11f,
-            minWidthDp = 46,
-            minHeightDp = 32,
-            onClick = { setTouchMode(!trackpadMode) }
-        )
-        drawerSpeedBtn = MobilePadUi.makePadButton(
-            this,
-            label = "${speedMult}x",
-            textSizeSp = 11f,
-            minWidthDp = 38,
-            minHeightDp = 32,
-            onClick = { cycleSpeed() }
-        )
-        bgmBtn = MobilePadUi.makePadButton(
-            this,
-            label = if (bgmMuted) "BGM OFF" else "BGM ON",
-            textSizeSp = 11f,
-            minWidthDp = 62,
-            minHeightDp = 32,
-            onClick = { toggleBgm() }
-        )
-        val folderBtn = MobilePadUi.makePadButton(
-            this,
-            label = "폴더",
-            textSizeSp = 11f,
-            minWidthDp = 46,
-            minHeightDp = 32,
-            onClick = { openSafFolderPicker() }
-        )
-
-        listOf(drawerPadToggleBtn, drawerTouchModeBtn, drawerSpeedBtn, bgmBtn, folderBtn).forEach { b ->
-            drawerItemsContainer.addView(
-                b,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(5) }
-            )
-        }
-
-        drawerToggleBtn = MobilePadUi.makePadButton(
-            this,
-            label = "◀",
-            textSizeSp = 12f,
-            minWidthDp = 34,
-            minHeightDp = 32,
-            onClick = { toggleDrawer() }
-        )
-        drawerBar.addView(drawerItemsContainer)
-        drawerBar.addView(drawerToggleBtn)
-
-        rootLayout.addView(
-            drawerBar,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
-            )
-        )
+        buildLeftPad(::dp)
+        buildRightPad(::dp)
+        buildTopRightTwoRowDrawer(::dp)
 
         statusLabel = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -383,16 +204,386 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
+        applyStickModeUi()
         applyPadVisibility()
+        applyAudioVolumes()
         setContentView(rootLayout)
+
+        // Clean stale update APKs and silently check GitHub Releases for a newer version
+        UpdateManager.cleanupCachedUpdates(this)
+        UpdateManager.checkForUpdate(this, silent = true)
 
         val localDir = File(filesDir, "dh4pk")
         if (findExeInDir(localDir) != null) {
             startGame(localDir)
         } else {
-            // Expand drawer automatically on first launch so Folder button is immediately visible
             setDrawerExpanded(true)
         }
+    }
+
+    private fun buildLeftPad(dp: (Int) -> Int) {
+        leftPadContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
+            setPadding(dp(6), dp(6), dp(6), dp(10))
+        }
+
+        // Row 1: Stick Mode toggle (항해/키 ↔ 마우스)
+        stickModeBtn = MobilePadUi.makePadButton(
+            this,
+            label = if (stickKeyboardMode) "패드: 항해/키" else "패드: 마우스",
+            textSizeSp = 10.5f,
+            minWidthDp = 110,
+            minHeightDp = 30,
+            padHDp = 6,
+            padVDp = 4,
+            onClick = { setStickKeyboardMode(!stickKeyboardMode) }
+        )
+        leftPadContainer.addView(
+            stickModeBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(5) }
+        )
+
+        // Row 2: L1 Sail CCW (hold VK_LEFT) + Speed multiplier
+        val shoulderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val sailLeftBtn = MobilePadUi.makePadButton(
+            this,
+            label = "L1 돛◀",
+            bgColor = 0xAA163834.toInt(),
+            pressedColor = 0xDD38B89A.toInt(),
+            strokeColor = 0xCC58D8BE.toInt(),
+            textSizeSp = 10.5f,
+            minWidthDp = 58,
+            minHeightDp = 32,
+            padHDp = 5,
+            padVDp = 4,
+            onPressChange = { down -> NativeBridge.nativeKey(VK_LEFT, down) }
+        )
+        speedBtn = MobilePadUi.makePadButton(
+            this,
+            label = "${speedMult}x",
+            textSizeSp = 10.5f,
+            minWidthDp = 46,
+            minHeightDp = 32,
+            padHDp = 5,
+            padVDp = 4,
+            onClick = { cycleSpeed() }
+        )
+        shoulderRow.addView(
+            sailLeftBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(5) }
+        )
+        shoulderRow.addView(speedBtn)
+        leftPadContainer.addView(
+            shoulderRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(7) }
+        )
+
+        // 360° Virtual Stick (8-way sailing/keyboard OR analog mouse cursor)
+        virtualStick = VirtualStickView(this) { ax, ay ->
+            vStickX = ax
+            vStickY = ay
+            if (!stickKeyboardMode && (ax != 0f || ay != 0f)) {
+                showVirtualCursor = true
+            }
+        }.apply {
+            keyboardMode = stickKeyboardMode
+        }
+        leftPadContainer.addView(
+            virtualStick,
+            LinearLayout.LayoutParams(dp(112), dp(112))
+        )
+
+        rootLayout.addView(
+            leftPadContainer,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.START
+            )
+        )
+    }
+
+    private fun buildRightPad(dp: (Int) -> Int) {
+        rightPadContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END or Gravity.BOTTOM
+            setPadding(dp(4), dp(4), dp(6), dp(8))
+        }
+
+        fun addPairRow(leftBtn: TextView, rightBtn: TextView, bottomGapDp: Int = 4) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            row.addView(
+                leftBtn,
+                LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = dp(4)
+                }
+            )
+            row.addView(
+                rightBtn,
+                LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            rightPadContainer.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(bottomGapDp) }
+            )
+        }
+
+        fun makeShortcutBtn(label: String, vk: Int): TextView = MobilePadUi.makePadButton(
+            this,
+            label = label,
+            textSizeSp = 10f,
+            minWidthDp = 50,
+            minHeightDp = 28,
+            padHDp = 3,
+            padVDp = 3,
+            onPressChange = { down -> NativeBridge.nativeKey(vk, down) }
+        )
+
+        fun makeOceanIconBtn(label: String, gx: Int, gy: Int): TextView = MobilePadUi.makePadButton(
+            this,
+            label = label,
+            bgColor = 0xAA1D2D44.toInt(),
+            strokeColor = 0xBB7EB8DA.toInt(),
+            textSizeSp = 10f,
+            minWidthDp = 50,
+            minHeightDp = 28,
+            padHDp = 3,
+            padVDp = 3,
+            onClick = { clickGuestPoint(gx, gy) }
+        )
+
+        // Row 1: R1 Sail CW (hold VK_RIGHT) | Tab focus cycle
+        val sailRightBtn = MobilePadUi.makePadButton(
+            this,
+            label = "R1 돛▶",
+            bgColor = 0xAA163834.toInt(),
+            pressedColor = 0xDD38B89A.toInt(),
+            strokeColor = 0xCC58D8BE.toInt(),
+            textSizeSp = 10f,
+            minWidthDp = 50,
+            minHeightDp = 30,
+            padHDp = 3,
+            padVDp = 3,
+            onPressChange = { down -> NativeBridge.nativeKey(VK_RIGHT, down) }
+        )
+        val tabBtn = MobilePadUi.makePadButton(
+            this,
+            label = "Tab ▶",
+            textSizeSp = 10f,
+            minWidthDp = 50,
+            minHeightDp = 30,
+            padHDp = 3,
+            padVDp = 3,
+            onPressChange = { down -> NativeBridge.nativeKey(VK_TAB, down) }
+        )
+        addPairRow(sailRightBtn, tabBtn, bottomGapDp = 4)
+
+        // Row 2..5: DH4PK Function Pad (Official F1-F5 hotkeys + Ocean sidebar shortcuts)
+        addPairRow(makeShortcutBtn("항로도", VK_F1), makeShortcutBtn("갑판", VK_F2), bottomGapDp = 4)
+        addPairRow(makeShortcutBtn("정보", VK_F3), makeShortcutBtn("선원", VK_F4), bottomGapDp = 4)
+        addPairRow(makeOceanIconBtn("탐색", 548, 444), makeOceanIconBtn("정박/닻", 580, 444), bottomGapDp = 4)
+        addPairRow(makeShortcutBtn("기능", VK_F5), makeOceanIconBtn("자동항해", 612, 444), bottomGapDp = 6)
+
+        // Primary Cancel / Confirm buttons (adapt to 항해/키 vs 마우스 mode)
+        cancelActionBtn = MobilePadUi.makePadButton(
+            this,
+            label = "취소 (ESC)",
+            bgColor = 0xAA3A1820.toInt(),
+            pressedColor = 0xDDD04A4A.toInt(),
+            strokeColor = 0xCCE08070.toInt(),
+            textSizeSp = 11.5f,
+            minWidthDp = 104,
+            minHeightDp = 38,
+            padHDp = 6,
+            padVDp = 4,
+            onPressChange = { down ->
+                if (stickKeyboardMode) {
+                    NativeBridge.nativeKey(VK_ESCAPE, down)
+                } else {
+                    if (down) syncCursorToGuest()
+                    NativeBridge.nativeMouseButton(1, down)
+                }
+            }
+        )
+        rightPadContainer.addView(
+            cancelActionBtn,
+            LinearLayout.LayoutParams(dp(104), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
+            }
+        )
+
+        confirmActionBtn = MobilePadUi.makePadButton(
+            this,
+            label = "확인 (Enter)",
+            bgColor = 0xAA1B334D.toInt(),
+            pressedColor = 0xDDD8A838.toInt(),
+            strokeColor = 0xFFE6C86E.toInt(),
+            textSizeSp = 12f,
+            minWidthDp = 104,
+            minHeightDp = 44,
+            padHDp = 6,
+            padVDp = 5,
+            onPressChange = { down ->
+                if (stickKeyboardMode) {
+                    NativeBridge.nativeKey(VK_RETURN, down)
+                } else {
+                    virtualLeftDown = down
+                    if (down) syncCursorToGuest()
+                    NativeBridge.nativeMouseButton(0, down)
+                }
+            }
+        )
+        rightPadContainer.addView(
+            confirmActionBtn,
+            LinearLayout.LayoutParams(dp(104), LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        rootLayout.addView(
+            rightPadContainer,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            )
+        )
+    }
+
+    private fun buildTopRightTwoRowDrawer(dp: (Int) -> Int) {
+        val drawerBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP or Gravity.END
+            setPadding(dp(6), dp(6), dp(6), dp(4))
+        }
+
+        // Compact 2-row container (4 buttons per row) instead of one long horizontal bar
+        drawerItemsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            visibility = View.GONE
+        }
+
+        fun makeDrawerBtn(label: String, minW: Int = 56, onClick: () -> Unit): TextView =
+            MobilePadUi.makePadButton(
+                this,
+                label = label,
+                bgColor = 0xCC122030.toInt(),
+                textSizeSp = 10.5f,
+                minWidthDp = minW,
+                minHeightDp = 30,
+                padHDp = 6,
+                padVDp = 3,
+                onClick = onClick
+            )
+
+        // Row 1: Pad, Touch Mode, Pixel Filter, Speed
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        drawerPadToggleBtn = makeDrawerBtn(if (padVisible) "패드 ON" else "패드 OFF", 60) {
+            setPadVisible(!padVisible)
+        }
+        drawerTouchModeBtn = makeDrawerBtn(if (trackpadMode) "커서" else "직접", 48) {
+            setTouchMode(!trackpadMode)
+        }
+        drawerFilterBtn = makeDrawerBtn(if (crispPixelMode) "픽셀" else "부드럽", 52) {
+            setCrispPixelMode(!crispPixelMode)
+        }
+        drawerSpeedBtn = makeDrawerBtn("${speedMult}x", 40) {
+            cycleSpeed()
+        }
+        listOf(drawerPadToggleBtn, drawerTouchModeBtn, drawerFilterBtn, drawerSpeedBtn).forEach { b ->
+            row1.addView(
+                b,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(4) }
+            )
+        }
+
+        // Row 2: Quick-Save, Audio/Volume, Auto-Update, Folder
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        val saveBtn = makeDrawerBtn("빠른저장", 60) {
+            setDrawerExpanded(false)
+            showSaveStateDialog()
+        }
+        val audioBtn = makeDrawerBtn("음량", 48) {
+            setDrawerExpanded(false)
+            showAudioDialog()
+        }
+        val updateBtn = makeDrawerBtn("업데이트", 56) {
+            setDrawerExpanded(false)
+            UpdateManager.checkForUpdate(this, silent = false)
+        }
+        val folderBtn = makeDrawerBtn("폴더", 44) {
+            setDrawerExpanded(false)
+            openSafFolderPicker()
+        }
+        listOf(saveBtn, audioBtn, updateBtn, folderBtn).forEach { b ->
+            row2.addView(
+                b,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(4) }
+            )
+        }
+
+        drawerItemsContainer.addView(
+            row1,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4) }
+        )
+        drawerItemsContainer.addView(row2)
+
+        drawerToggleBtn = MobilePadUi.makePadButton(
+            this,
+            label = "◀",
+            bgColor = 0xCC162436.toInt(),
+            textSizeSp = 12f,
+            minWidthDp = 32,
+            minHeightDp = 30,
+            padHDp = 6,
+            padVDp = 3,
+            onClick = { toggleDrawer() }
+        )
+
+        drawerBar.addView(drawerItemsContainer)
+        drawerBar.addView(drawerToggleBtn)
+
+        rootLayout.addView(
+            drawerBar,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            )
+        )
     }
 
     private fun toggleDrawer() = setDrawerExpanded(!drawerExpanded)
@@ -403,14 +594,47 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         drawerToggleBtn.text = if (expanded) "▶" else "◀"
     }
 
+    private fun setStickKeyboardMode(enabled: Boolean) {
+        releaseAllInputs()
+        stickKeyboardMode = enabled
+        virtualStick.keyboardMode = enabled
+        showVirtualCursor = trackpadMode || !enabled
+        applyStickModeUi()
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("stick_keyboard_mode", enabled).apply()
+        forceRedraw.set(true)
+    }
+
+    private fun applyStickModeUi() {
+        if (stickKeyboardMode) {
+            stickModeBtn.text = "패드: 항해/키"
+            stickModeBtn.background = MobilePadUi.makeBg(this, 0xCC15423E.toInt(), 0xEE58E0C8.toInt())
+            confirmActionBtn.text = "확인 (Enter)"
+            cancelActionBtn.text = "취소 (ESC)"
+        } else {
+            stickModeBtn.text = "패드: 마우스"
+            stickModeBtn.background = MobilePadUi.makeBg(this, 0xCC243048.toInt(), 0xEEC8A85A.toInt())
+            confirmActionBtn.text = "확인 (좌)"
+            cancelActionBtn.text = "취소 (우)"
+        }
+    }
+
     private fun setTouchMode(useTrackpad: Boolean) {
         releaseAllInputs()
         trackpadMode = useTrackpad
-        showVirtualCursor = useTrackpad
-        touchModeBtn.text = if (useTrackpad) "커서 모드" else "직접 터치"
+        showVirtualCursor = useTrackpad || !stickKeyboardMode
         drawerTouchModeBtn.text = if (useTrackpad) "커서" else "직접"
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("trackpad_mode", useTrackpad).apply()
+        forceRedraw.set(true)
+    }
+
+    private fun setCrispPixelMode(crisp: Boolean) {
+        crispPixelMode = crisp
+        drawPaint.isFilterBitmap = !crisp
+        drawerFilterBtn.text = if (crisp) "픽셀" else "부드럽"
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("crisp_pixel_mode", crisp).apply()
         forceRedraw.set(true)
     }
 
@@ -436,12 +660,252 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         drawerSpeedBtn.text = "${speedMult}x"
     }
 
-    private fun toggleBgm() {
-        bgmMuted = !bgmMuted
-        bgmBtn.text = if (bgmMuted) "BGM OFF" else "BGM ON"
-        if (bgmMuted) mediaPlayer?.pause() else mediaPlayer?.start()
+    private fun applyAudioVolumes() {
+        val bgmGain = if (bgmMuted) 0f else (bgmVolumePct / 100f).coerceIn(0f, 1f)
+        try {
+            mediaPlayer?.setVolume(bgmGain, bgmGain)
+            if (bgmMuted) {
+                if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
+            } else if (!paused.get() && currentBgmTrack >= 0) {
+                if (mediaPlayer?.isPlaying == false) mediaPlayer?.start()
+            }
+        } catch (_: Exception) {}
+        NativeBridge.nativeSetSfxVolume((sfxVolumePct / 100f).coerceIn(0f, 1f))
+    }
+
+    private fun showAudioDialog() {
+        releaseAllInputs()
+        val d = resources.displayMetrics.density
+        val pad = (16 * d).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val bgmLabel = TextView(this).apply {
+            text = "배경음악 (BGM): ${if (bgmMuted) "음소거" else "$bgmVolumePct%"}"
+            textSize = 14f
+        }
+        val bgmBar = SeekBar(this).apply {
+            max = 100
+            progress = bgmVolumePct
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    bgmVolumePct = value
+                    bgmMuted = (value == 0)
+                    bgmLabel.text = "배경음악 (BGM): ${if (bgmMuted) "음소거" else "$bgmVolumePct%"}"
+                    applyAudioVolumes()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) { saveAudioPrefs() }
+            })
+        }
+
+        val sfxLabel = TextView(this).apply {
+            text = "효과음 (SFX): $sfxVolumePct%"
+            textSize = 14f
+            setPadding(0, (12 * d).toInt(), 0, 0)
+        }
+        val sfxBar = SeekBar(this).apply {
+            max = 100
+            progress = sfxVolumePct
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    sfxVolumePct = value
+                    sfxLabel.text = "효과음 (SFX): $sfxVolumePct%"
+                    applyAudioVolumes()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) { saveAudioPrefs() }
+            })
+        }
+
+        box.addView(bgmLabel)
+        box.addView(bgmBar)
+        box.addView(sfxLabel)
+        box.addView(sfxBar)
+
+        AlertDialog.Builder(this)
+            .setTitle("음량 설정")
+            .setView(box)
+            .setNeutralButton(if (bgmMuted && sfxVolumePct == 0) "음소거 해제" else "전체 음소거") { _, _ ->
+                if (bgmMuted && sfxVolumePct == 0) {
+                    bgmMuted = false
+                    if (bgmVolumePct == 0) bgmVolumePct = 80
+                    sfxVolumePct = 100
+                } else {
+                    bgmMuted = true
+                    sfxVolumePct = 0
+                }
+                applyAudioVolumes()
+                saveAudioPrefs()
+            }
+            .setPositiveButton("닫기") { _, _ -> saveAudioPrefs() }
+            .setOnDismissListener { hideSystemUi() }
+            .show()
+    }
+
+    private fun saveAudioPrefs() {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putBoolean("bgm_muted", bgmMuted).apply()
+            .putBoolean("bgm_muted", bgmMuted)
+            .putInt("bgm_volume_pct", bgmVolumePct)
+            .putInt("sfx_volume_pct", sfxVolumePct)
+            .apply()
+    }
+
+    // --- Instant Save-State UI (3 manual slots + Auto-Save) ---
+    private fun saveStatesDir(): File = File(filesDir, "savestates").apply { mkdirs() }
+
+    private fun slotFile(name: String): File = File(saveStatesDir(), "$name.dk4s")
+
+    private fun formatSlotInfo(file: File): String {
+        if (!file.isFile || file.length() <= 0L) return "비어 있음"
+        val df = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
+        val mb = file.length() / (1024.0 * 1024.0)
+        return String.format("%s (%.1f MB)", df.format(Date(file.lastModified())), mb)
+    }
+
+    private fun showSaveStateDialog() {
+        if (!running.get()) {
+            Toast.makeText(this, "게임을 먼저 실행해 주세요", Toast.LENGTH_SHORT).show()
+            return
+        }
+        releaseAllInputs()
+        val d = resources.displayMetrics.density
+        val pad = (14 * d).toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * d).toInt(), pad, (6 * d).toInt())
+        }
+
+        var dialog: AlertDialog? = null
+
+        fun addSlotRow(title: String, fileKey: String, allowSave: Boolean) {
+            val f = slotFile(fileKey)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, (5 * d).toInt(), 0, (5 * d).toInt())
+            }
+            val infoCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            val titleView = TextView(this).apply {
+                text = title
+                textSize = 14f
+            }
+            val metaView = TextView(this).apply {
+                text = formatSlotInfo(f)
+                textSize = 11.5f
+                setTextColor(0xFF888888.toInt())
+            }
+            infoCol.addView(titleView)
+            infoCol.addView(metaView)
+            row.addView(
+                infoCol,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+
+            if (allowSave) {
+                val saveBtn = Button(this).apply {
+                    text = "저장"
+                    textSize = 12f
+                    setOnClickListener {
+                        dialog?.dismiss()
+                        performSaveState(f, title)
+                    }
+                }
+                row.addView(saveBtn)
+            }
+            val loadBtn = Button(this).apply {
+                text = "불러오기"
+                textSize = 12f
+                isEnabled = f.isFile && f.length() > 0L
+                setOnClickListener {
+                    dialog?.dismiss()
+                    performLoadState(f, title)
+                }
+            }
+            row.addView(loadBtn)
+            root.addView(row)
+        }
+
+        addSlotRow("자동 저장", "auto", allowSave = false)
+        addSlotRow("슬롯 1", "slot1", allowSave = true)
+        addSlotRow("슬롯 2", "slot2", allowSave = true)
+        addSlotRow("슬롯 3", "slot3", allowSave = true)
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("빠른 저장 / 불러오기")
+            .setView(root)
+            .setNegativeButton("닫기", null)
+            .setOnDismissListener { hideSystemUi() }
+            .create()
+        dialog.show()
+    }
+
+    private fun performSaveState(target: File, label: String, silent: Boolean = false) {
+        if (!running.get() || !stateBusy.compareAndSet(false, true)) return
+        Thread {
+            try {
+                val ok = NativeBridge.nativeSaveState(target.absolutePath)
+                if (!silent && !isFinishing && !isDestroyed) {
+                    runOnUiThread {
+                        if (ok) {
+                            val mb = target.length() / (1024.0 * 1024.0)
+                            Toast.makeText(
+                                this,
+                                String.format("%s 완료 (%.1f MB)", label, mb),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            Toast.makeText(this, "$label 실패", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            } finally {
+                stateBusy.set(false)
+            }
+        }.start()
+    }
+
+    private fun performLoadState(target: File, label: String) {
+        if (!running.get() || !target.isFile || !stateBusy.compareAndSet(false, true)) return
+        releaseAllInputs()
+        Thread {
+            try {
+                val ok = NativeBridge.nativeLoadState(target.absolutePath)
+                forceRedraw.set(true)
+                if (!isFinishing && !isDestroyed) {
+                    runOnUiThread {
+                        Toast.makeText(
+                            this,
+                            if (ok) "$label 불러오기 완료" else "$label 불러오기 실패",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            } finally {
+                stateBusy.set(false)
+            }
+        }.start()
+    }
+
+    /** Clicks a fixed 640x480 guest UI icon (e.g., ocean Search/Anchor/Auto-sail). */
+    private fun clickGuestPoint(gx: Int, gy: Int) {
+        val prevX = cursorX
+        val prevY = cursorY
+        val restoreCursor = showVirtualCursor
+        NativeBridge.nativeMouseMove(gx, gy)
+        NativeBridge.nativeMouseButton(0, true)
+        NativeBridge.nativeMouseButton(0, false)
+        if (restoreCursor) {
+            uiHandler.postDelayed({
+                NativeBridge.nativeMouseMove(prevX.toInt(), prevY.toInt())
+            }, 90L)
+        }
     }
 
     private fun cancelLongPress() {
@@ -454,13 +918,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         virtualStick.reset()
         vStickX = 0f; vStickY = 0f
         hwStickX = 0f; hwStickY = 0f
+        hwRightStickX = 0f; hwRightStickY = 0f
         hwHatX = 0f; hwHatY = 0f
+        hwDpadUp = false; hwDpadDown = false; hwDpadLeft = false; hwDpadRight = false
         hwPrecisionMod = false
+        hwR2WasDown = false
         directLeftHeld = false
         virtualLeftDown = false
+        keyDirDriver.releaseAll()
         NativeBridge.nativeMouseButton(0, false)
         NativeBridge.nativeMouseButton(1, false)
-        NativeBridge.nativeKey(0x1B, false)
+        for (vk in intArrayOf(
+            VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_RETURN, VK_ESCAPE, VK_SPACE,
+            VK_TAB, VK_SUBTRACT, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5
+        )) {
+            NativeBridge.nativeKey(vk, false)
+        }
     }
 
     private fun syncCursorToGuest() {
@@ -471,31 +944,52 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         NativeBridge.nativeMouseMove(gx, gy)
     }
 
-    private fun processStickCursor(dtSec: Float) {
-        val ax = when {
-            hypot(vStickX, vStickY) > 0.01f -> vStickX
-            hypot(hwStickX, hwStickY) > 0.01f -> hwStickX
-            else -> hwHatX
+    private fun processAnalogAndDirectionalInputs(dtSec: Float) {
+        // 1) Keyboard / Ocean 8-way direction input:
+        //    - Hardware D-Pad (hat or DPAD keys) ALWAYS drives 8-way keys
+        //    - Virtual Stick & Hardware Left Stick drive 8-way keys when stickKeyboardMode == true
+        val dpadX = (if (hwDpadRight) 1f else 0f) - (if (hwDpadLeft) 1f else 0f)
+        val dpadY = (if (hwDpadDown) 1f else 0f) - (if (hwDpadUp) 1f else 0f)
+        var dirX = 0f
+        var dirY = 0f
+        when {
+            dpadX != 0f || dpadY != 0f -> { dirX = dpadX; dirY = dpadY }
+            hypot(hwHatX, hwHatY) > 0.2f -> { dirX = hwHatX; dirY = hwHatY }
+            stickKeyboardMode && hypot(vStickX, vStickY) > 0.01f -> { dirX = vStickX; dirY = vStickY }
+            stickKeyboardMode && hypot(hwStickX, hwStickY) > 0.01f -> { dirX = hwStickX; dirY = hwStickY }
         }
-        val ay = when {
-            hypot(vStickX, vStickY) > 0.01f -> vStickY
-            hypot(hwStickX, hwStickY) > 0.01f -> hwStickY
-            else -> hwHatY
+        keyDirDriver.update(dirX, dirY)
+
+        // 2) Virtual mouse cursor analog movement:
+        //    - Hardware Right Stick ALWAYS moves cursor
+        //    - Virtual Stick & Hardware Left Stick move cursor when stickKeyboardMode == false
+        var curAx = 0f
+        var curAy = 0f
+        when {
+            hypot(hwRightStickX, hwRightStickY) > 0.14f -> {
+                curAx = hwRightStickX; curAy = hwRightStickY
+            }
+            !stickKeyboardMode && hypot(vStickX, vStickY) > 0.01f -> {
+                curAx = vStickX; curAy = vStickY
+            }
+            !stickKeyboardMode && hypot(hwStickX, hwStickY) > 0.01f -> {
+                curAx = hwStickX; curAy = hwStickY
+            }
         }
-        val mag = hypot(ax, ay)
+
+        val mag = hypot(curAx, curAy)
         val deadzone = 0.14f
         if (mag <= deadzone) return
 
         val normMag = ((mag - deadzone) / (1f - deadzone)).coerceIn(0f, 1f)
-        // Smooth quadratic speed curve: pixel-precise near center, fast at full tilt
         val curved = 0.25f * normMag + 0.75f * normMag * normMag
-        val baseSpeed = if (hwPrecisionMod) 130f else 340f // guest pixels/sec
+        val baseSpeed = if (hwPrecisionMod) 130f else 340f
         val step = baseSpeed * curved * dtSec.coerceIn(0.004f, 0.05f)
         val fw = NativeBridge.nativeGetFbWidth().coerceAtLeast(1).toFloat()
         val fh = NativeBridge.nativeGetFbHeight().coerceAtLeast(1).toFloat()
 
-        cursorX = (cursorX + (ax / mag) * step).coerceIn(0f, fw - 1f)
-        cursorY = (cursorY + (ay / mag) * step).coerceIn(0f, fh - 1f)
+        cursorX = (cursorX + (curAx / mag) * step).coerceIn(0f, fw - 1f)
+        cursorY = (cursorY + (curAy / mag) * step).coerceIn(0f, fh - 1f)
         showVirtualCursor = true
         NativeBridge.nativeMouseMove(cursorX.toInt(), cursorY.toInt())
         forceRedraw.set(true)
@@ -604,6 +1098,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             Toast.makeText(this, "Font load warning", Toast.LENGTH_SHORT).show()
         }
 
+        applyAudioVolumes()
         running.set(true)
         paused.set(false)
         gameThread = Thread({ runGameLoop() }, "DK4GameLoop").apply { start() }
@@ -622,7 +1117,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val nowTickNs = System.nanoTime()
             val dtSec = (nowTickNs - lastTickNs) / 1_000_000_000f
             lastTickNs = nowTickNs
-            processStickCursor(dtSec)
+            processAnalogAndDirectionalInputs(dtSec)
 
             val status = NativeBridge.nativeStepFrameTimed(14)
             pollBgmCommands()
@@ -675,9 +1170,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val targetName = String.format("Track%02d.mp3", track)
         val file = bgmDir.listFiles()?.firstOrNull { it.name.equals(targetName, ignoreCase = true) } ?: return
         try {
+            val bgmGain = if (bgmMuted) 0f else (bgmVolumePct / 100f).coerceIn(0f, 1f)
             mediaPlayer = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
                 isLooping = true
+                setVolume(bgmGain, bgmGain)
                 prepare()
                 if (!bgmMuted) start()
             }
@@ -746,7 +1243,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val moveSlop = 14f * resources.displayMetrics.density
 
         if (trackpadMode) {
-            // Trackpad virtual cursor mode: drag moves cursor smoothly, tap = L-Click, long-press / 2-finger = R-Click
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touchDownX = ev.x; touchDownY = ev.y
@@ -789,9 +1285,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         NativeBridge.nativeMouseButton(0, false)
                     }
                 }
-                MotionEvent.ACTION_CANCEL -> {
-                    cancelLongPress()
-                }
+                MotionEvent.ACTION_CANCEL -> cancelLongPress()
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     cancelLongPress()
                     touchLongPressed = true
@@ -805,7 +1299,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return true
         }
 
-        // Direct touch mode: tap/hold/drag = L-Click (continuous ocean steering & sliders), 2-finger tap = R-Click
+        // Direct touch mode: tap/hold/drag = L-Click, 2-finger tap = R-Click
         val gx = (((ev.x - drawLeft) / dw) * fw).toInt().coerceIn(0, fw - 1)
         val gy = (((ev.y - drawTop) / dh) * fh).toInt().coerceIn(0, fh - 1)
         when (ev.actionMasked) {
@@ -842,80 +1336,141 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return true
     }
 
-    // --- Bluetooth / USB Hardware Gamepad Support ---
+    // --- Bluetooth / USB Hardware Gamepad & Keyboard Support ---
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         val isJoystick = (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
             (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
         if (isJoystick && event.action == MotionEvent.ACTION_MOVE) {
             val sx = event.getAxisValue(MotionEvent.AXIS_X)
             val sy = event.getAxisValue(MotionEvent.AXIS_Y)
+            val rx = event.getAxisValue(MotionEvent.AXIS_Z)
+            val ry = event.getAxisValue(MotionEvent.AXIS_RZ)
             val hx = event.getAxisValue(MotionEvent.AXIS_HAT_X)
             val hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            val l2 = maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE))
+            val r2 = maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS))
+
             hwStickX = if (abs(sx) > 0.10f) sx else 0f
             hwStickY = if (abs(sy) > 0.10f) sy else 0f
+            hwRightStickX = if (abs(rx) > 0.12f) rx else 0f
+            hwRightStickY = if (abs(ry) > 0.12f) ry else 0f
             hwHatX = if (abs(hx) > 0.10f) hx else 0f
             hwHatY = if (abs(hy) > 0.10f) hy else 0f
+            hwPrecisionMod = l2 > 0.4f
+
+            val r2Now = r2 > 0.5f
+            if (r2Now && !hwR2WasDown) {
+                cycleSpeed()
+            }
+            hwR2WasDown = r2Now
             return true
         }
         return super.onGenericMotionEvent(event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (event.repeatCount > 0) return handleGamepadKey(keyCode, true, isRepeat = true) || super.onKeyDown(keyCode, event)
-        return handleGamepadKey(keyCode, true, isRepeat = false) || super.onKeyDown(keyCode, event)
+        return handleHardwareKey(keyCode, true, event.repeatCount > 0) || super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        return handleGamepadKey(keyCode, false, isRepeat = false) || super.onKeyUp(keyCode, event)
+        return handleHardwareKey(keyCode, false, false) || super.onKeyUp(keyCode, event)
     }
 
-    private fun handleGamepadKey(keyCode: Int, down: Boolean, isRepeat: Boolean): Boolean {
+    private fun handleHardwareKey(keyCode: Int, down: Boolean, isRepeat: Boolean): Boolean {
         when (keyCode) {
+            // Gamepad primary buttons
             KeyEvent.KEYCODE_BUTTON_A -> {
                 if (!isRepeat) {
-                    virtualLeftDown = down
-                    showVirtualCursor = true
-                    if (down) syncCursorToGuest()
-                    NativeBridge.nativeMouseButton(0, down)
+                    if (stickKeyboardMode) {
+                        NativeBridge.nativeKey(VK_RETURN, down)
+                    } else {
+                        virtualLeftDown = down
+                        showVirtualCursor = true
+                        if (down) syncCursorToGuest()
+                        NativeBridge.nativeMouseButton(0, down)
+                    }
                 }
                 return true
             }
             KeyEvent.KEYCODE_BUTTON_B -> {
                 if (!isRepeat) {
-                    showVirtualCursor = true
-                    if (down) syncCursorToGuest()
-                    NativeBridge.nativeMouseButton(1, down)
+                    if (stickKeyboardMode) {
+                        NativeBridge.nativeKey(VK_ESCAPE, down)
+                    } else {
+                        showVirtualCursor = true
+                        if (down) syncCursorToGuest()
+                        NativeBridge.nativeMouseButton(1, down)
+                    }
                 }
                 return true
             }
             KeyEvent.KEYCODE_BUTTON_X -> {
-                if (!isRepeat) {
-                    showVirtualCursor = true
-                    if (down) syncCursorToGuest()
-                    NativeBridge.nativeMouseButton(0, down)
-                }
+                if (!isRepeat) NativeBridge.nativeKey(VK_F1, down) // 항로도
                 return true
             }
-            KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_START -> {
-                if (!isRepeat) NativeBridge.nativeKey(0x1B, down)
+            KeyEvent.KEYCODE_BUTTON_Y -> {
+                if (!isRepeat) NativeBridge.nativeKey(VK_TAB, down) // Focus next
                 return true
             }
-            KeyEvent.KEYCODE_BUTTON_L1 -> {
-                hwPrecisionMod = down
-                return true
-            }
-            KeyEvent.KEYCODE_BUTTON_R1 -> {
-                if (down && !isRepeat) cycleSpeed()
+            KeyEvent.KEYCODE_BUTTON_START -> {
+                if (!isRepeat) NativeBridge.nativeKey(VK_F5, down) // 기능
                 return true
             }
             KeyEvent.KEYCODE_BUTTON_SELECT -> {
-                if (down && !isRepeat) setPadVisible(!padVisible)
+                if (down && !isRepeat) {
+                    setStickKeyboardMode(!stickKeyboardMode)
+                    Toast.makeText(
+                        this,
+                        if (stickKeyboardMode) "스틱 모드: 항해/키보드" else "스틱 모드: 마우스 커서",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
                 return true
             }
-            KeyEvent.KEYCODE_DPAD_LEFT -> { hwHatX = if (down) -1f else 0f; return true }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> { hwHatX = if (down) 1f else 0f; return true }
-            KeyEvent.KEYCODE_DPAD_UP -> { hwHatY = if (down) -1f else 0f; return true }
-            KeyEvent.KEYCODE_DPAD_DOWN -> { hwHatY = if (down) 1f else 0f; return true }
+            // L1 / R1: Ocean Sail Rotation Left / Right!
+            KeyEvent.KEYCODE_BUTTON_L1 -> {
+                if (!isRepeat) NativeBridge.nativeKey(VK_LEFT, down)
+                return true
+            }
+            KeyEvent.KEYCODE_BUTTON_R1 -> {
+                if (!isRepeat) NativeBridge.nativeKey(VK_RIGHT, down)
+                return true
+            }
+            KeyEvent.KEYCODE_BUTTON_L2 -> {
+                hwPrecisionMod = down
+                return true
+            }
+            KeyEvent.KEYCODE_BUTTON_R2 -> {
+                if (down && !isRepeat) cycleSpeed()
+                return true
+            }
+            // Gamepad D-Pad (always drives 8-way ship steering & keyboard cursor)
+            KeyEvent.KEYCODE_DPAD_UP -> { hwDpadUp = down; return true }
+            KeyEvent.KEYCODE_DPAD_DOWN -> { hwDpadDown = down; return true }
+            KeyEvent.KEYCODE_DPAD_LEFT -> { hwDpadLeft = down; return true }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> { hwDpadRight = down; return true }
+            // Physical USB/Bluetooth keyboard keys
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                if (!isRepeat) NativeBridge.nativeKey(VK_RETURN, down); return true
+            }
+            KeyEvent.KEYCODE_SPACE -> {
+                if (!isRepeat) NativeBridge.nativeKey(VK_SPACE, down); return true
+            }
+            KeyEvent.KEYCODE_ESCAPE -> {
+                if (!isRepeat) NativeBridge.nativeKey(VK_ESCAPE, down); return true
+            }
+            KeyEvent.KEYCODE_TAB -> {
+                if (!isRepeat) NativeBridge.nativeKey(VK_TAB, down); return true
+            }
+            KeyEvent.KEYCODE_F1 -> { if (!isRepeat) NativeBridge.nativeKey(VK_F1, down); return true }
+            KeyEvent.KEYCODE_F2 -> { if (!isRepeat) NativeBridge.nativeKey(VK_F2, down); return true }
+            KeyEvent.KEYCODE_F3 -> { if (!isRepeat) NativeBridge.nativeKey(VK_F3, down); return true }
+            KeyEvent.KEYCODE_F4 -> { if (!isRepeat) NativeBridge.nativeKey(VK_F4, down); return true }
+            KeyEvent.KEYCODE_F5 -> { if (!isRepeat) NativeBridge.nativeKey(VK_F5, down); return true }
+            KeyEvent.KEYCODE_NUMPAD_8 -> { if (!isRepeat) NativeBridge.nativeKey(0x68, down); return true }
+            KeyEvent.KEYCODE_NUMPAD_2 -> { if (!isRepeat) NativeBridge.nativeKey(0x62, down); return true }
+            KeyEvent.KEYCODE_NUMPAD_4 -> { if (!isRepeat) NativeBridge.nativeKey(0x64, down); return true }
+            KeyEvent.KEYCODE_NUMPAD_6 -> { if (!isRepeat) NativeBridge.nativeKey(0x66, down); return true }
         }
         return false
     }
@@ -933,6 +1488,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         paused.set(true)
         NativeBridge.nativeSetAudioPaused(true)
         mediaPlayer?.pause()
+        // Auto-save current session state atomically to savestates/auto.dk4s
+        if (running.get()) {
+            performSaveState(slotFile("auto"), "자동 저장", silent = true)
+        }
     }
 
     override fun onResume() {
@@ -941,7 +1500,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         paused.set(false)
         forceRedraw.set(true)
         NativeBridge.nativeSetAudioPaused(false)
-        if (!bgmMuted) mediaPlayer?.start()
+        applyAudioVolumes()
     }
 
     override fun onDestroy() {

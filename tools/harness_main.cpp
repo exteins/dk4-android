@@ -8,7 +8,7 @@
 #include <vector>
 
 struct ScriptEvent {
-    enum Type { CLICK_L, CLICK_R, KEY, DUMP_PNG };
+    enum Type { CLICK_L, CLICK_R, KEY, DUMP_PNG, SAVE_STATE, LOAD_STATE };
     Type type;
     uint64_t frame = 0; // non-black frame trigger
     int x = 0;
@@ -30,7 +30,9 @@ static void printUsage(const char* prog) {
         "  --dump-at <F:path>    Save framebuffer PNG when non-black frame reaches F\n"
         "  --click <F:X:Y>       Left-click at (X,Y) when non-black frame reaches F (held for 3 steps)\n"
         "  --rclick <F:X:Y>      Right-click at (X,Y) when non-black frame reaches F\n"
-        "  --key <F:VK>          Press virtual key VK (decimal or 0x hex) at non-black frame F\n"
+        "  --key <F:VK[:STEPS]>  Press virtual key VK (decimal or 0x hex) at non-black frame F\n"
+        "  --save-state <F:path> Save instant state at non-black frame F\n"
+        "  --load-state <F:path> Load instant state at non-black frame F\n"
         "  --stop-at-winmain     Stop as soon as WinMain is entered (Milestone 1)\n"
         "  --stop-at-frame <N>   Stop after N non-black frames are presented\n"
         "  --trace-api           Log every HLE API call\n",
@@ -71,8 +73,15 @@ int main(int argc, char** argv) {
             auto sep = spec.find(':');
             if (sep != std::string::npos) {
                 uint64_t f = std::strtoull(spec.substr(0, sep).c_str(), nullptr, 10);
-                uint32_t vk = static_cast<uint32_t>(std::strtoul(spec.substr(sep + 1).c_str(), nullptr, 0));
-                events.push_back({ScriptEvent::KEY, f, 0, 0, static_cast<uint8_t>(vk), "", false});
+                std::string rest = spec.substr(sep + 1);
+                int hold = 4;
+                auto sep2 = rest.find(':');
+                if (sep2 != std::string::npos) {
+                    hold = std::atoi(rest.substr(sep2 + 1).c_str());
+                    rest = rest.substr(0, sep2);
+                }
+                uint32_t vk = static_cast<uint32_t>(std::strtoul(rest.c_str(), nullptr, 0));
+                events.push_back({ScriptEvent::KEY, f, hold, 0, static_cast<uint8_t>(vk), "", false});
             }
         } else if (a == "--spam-click" && i + 1 < argc) {
             std::string spec = argv[++i];
@@ -82,12 +91,14 @@ int main(int argc, char** argv) {
                     events.push_back({ScriptEvent::CLICK_L, f, x, y, 0, "", false});
                 }
             }
-        } else if (a == "--dump-at" && i + 1 < argc) {
+        } else if ((a == "--dump-at" || a == "--save-state" || a == "--load-state") && i + 1 < argc) {
             std::string spec = argv[++i];
             auto sep = spec.find(':');
             if (sep != std::string::npos) {
                 uint64_t f = std::strtoull(spec.substr(0, sep).c_str(), nullptr, 10);
-                events.push_back({ScriptEvent::DUMP_PNG, f, 0, 0, 0, spec.substr(sep + 1), false});
+                ScriptEvent::Type tp = (a == "--dump-at") ? ScriptEvent::DUMP_PNG
+                                     : (a == "--save-state" ? ScriptEvent::SAVE_STATE : ScriptEvent::LOAD_STATE);
+                events.push_back({tp, f, 0, 0, 0, spec.substr(sep + 1), false});
             }
         } else if (a == "--help" || a == "-h") { printUsage(argv[0]); return 0; }
         else { std::fprintf(stderr, "Unknown arg: %s\n", a.c_str()); return 1; }
@@ -149,16 +160,25 @@ int main(int argc, char** argv) {
                     runner.sendMouseButton(1, true);
                     hold_r_steps = 4;
                 } else if (ev.type == ScriptEvent::KEY) {
-                    std::printf("[INPUT] Frame %llu: Key 0x%02X\n",
-                                static_cast<unsigned long long>(non_black_frames), ev.vk);
+                    std::printf("[INPUT] Frame %llu: Key 0x%02X (hold=%d)\n",
+                                static_cast<unsigned long long>(non_black_frames), ev.vk, ev.x);
                     held_vk = ev.vk;
                     runner.sendKey(ev.vk, true);
-                    hold_key_steps = 4;
+                    hold_key_steps = ev.x > 0 ? ev.x : 4;
                 } else if (ev.type == ScriptEvent::DUMP_PNG) {
                     if (runner.dumpFramebufferPng(ev.path)) {
                         std::printf("[PNG] Frame %llu: Saved %s\n",
                                     static_cast<unsigned long long>(non_black_frames), ev.path.c_str());
                     }
+                } else if (ev.type == ScriptEvent::SAVE_STATE) {
+                    bool ok = runner.saveState(ev.path);
+                    std::printf("[STATE] Frame %llu: saveState(%s) -> %s\n",
+                                static_cast<unsigned long long>(non_black_frames), ev.path.c_str(), ok ? "OK" : "FAIL");
+                } else if (ev.type == ScriptEvent::LOAD_STATE) {
+                    bool ok = runner.loadState(ev.path);
+                    std::printf("[STATE] Frame %llu: loadState(%s) -> %s\n",
+                                static_cast<unsigned long long>(non_black_frames), ev.path.c_str(), ok ? "OK" : "FAIL");
+                    last_frame_counter = runner.env().frameCounter();
                 }
                 std::fflush(stdout);
             }

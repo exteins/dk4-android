@@ -352,6 +352,8 @@ public:
     void fillSurfaceRect(DDrawSurface& dst, int dx, int dy, int dw, int dh, uint32_t color);
 
 private:
+    friend class Dk4Runner;
+
     std::string game_dir_;
     bool trace_api_ = false;
     uint32_t virtual_time_ms_ = 1000;

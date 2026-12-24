@@ -312,6 +312,34 @@ Java_com_exteins_dk4_NativeBridge_nativePollBgmCommand(JNIEnv*, jobject) {
     return (static_cast<jint>(cmd.action) << 16) | (static_cast<jint>(cmd.track) & 0xFFFF);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeSaveState(JNIEnv* env, jobject, jstring jPath) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner || !jPath) return JNI_FALSE;
+    const char* p = env->GetStringUTFChars(jPath, nullptr);
+    bool ok = p && g_runner->saveState(p);
+    if (!ok) LOGE("saveState failed: %s", g_runner->lastError().c_str());
+    if (p) env->ReleaseStringUTFChars(jPath, p);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeLoadState(JNIEnv* env, jobject, jstring jPath) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner || !jPath) return JNI_FALSE;
+    resetInputState();
+    const char* p = env->GetStringUTFChars(jPath, nullptr);
+    bool ok = p && g_runner->loadState(p);
+    if (ok) {
+        g_fb_w.store(g_runner->env().fbWidth(), std::memory_order_relaxed);
+        g_fb_h.store(g_runner->env().fbHeight(), std::memory_order_relaxed);
+    } else {
+        LOGE("loadState failed: %s", g_runner->lastError().c_str());
+    }
+    if (p) env->ReleaseStringUTFChars(jPath, p);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeGetFault(JNIEnv* env, jobject) {
     std::lock_guard<std::mutex> lk(g_mutex);

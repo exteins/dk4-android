@@ -26,5 +26,7 @@ object NativeBridge {
     external fun nativeSetAudioPaused(paused: Boolean)
     external fun nativeSetSfxVolume(gain: Float)
     external fun nativePollBgmCommand(): Int
+    external fun nativeSaveState(path: String): Boolean
+    external fun nativeLoadState(path: String): Boolean
     external fun nativeGetFault(): String
 }

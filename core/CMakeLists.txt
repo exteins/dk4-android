@@ -19,14 +19,19 @@ add_library(dk4core STATIC
     src/font_renderer.cpp
     src/png_writer.cpp
     src/runner.cpp
+    src/savestate.cpp
 )
 
 target_include_directories(dk4core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-find_package(ZLIB REQUIRED)
-target_link_libraries(dk4core PUBLIC ZLIB::ZLIB m)
+if(ANDROID)
+    target_link_libraries(dk4core PUBLIC z m)
+else()
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(dk4core PUBLIC ZLIB::ZLIB m)
+endif()
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     target_compile_options(dk4core PRIVATE -O3)
