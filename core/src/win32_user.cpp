@@ -422,7 +422,7 @@ void Win32Env::registerUserApis() {
     });
     registerApi("user32.dll", "GetKeyState", [this](X86Cpu& c) {
         uint32_t vk = c.arg(0) & 0xFFu;
-        uint16_t v = (key_state[vk] & 0x80) ? 0x8000u : 0u;
+        uint16_t v = ((key_state[vk] & 0x80) ? 0x8000u : 0u) | (key_state[vk] & 0x01u);
         c.hleReturn(v, 4);
     });
     registerApi("user32.dll", "GetKeyboardState", [this](X86Cpu& c) {

@@ -22,6 +22,8 @@ object NativeBridge {
     external fun nativeMouseMove(x: Int, y: Int)
     external fun nativeMouseButton(button: Int, down: Boolean)
     external fun nativeKey(vk: Int, down: Boolean)
+    external fun nativeSwitchMenu(vk: Int)
+    external fun nativeSailRotate(dir: Int, down: Boolean)
     external fun nativeSetSpeedMult(mult: Int)
     external fun nativeSetAudioPaused(paused: Boolean)
     external fun nativeSetSfxVolume(gain: Float)

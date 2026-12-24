@@ -307,6 +307,28 @@ void Dk4Runner::sendKey(uint8_t vk, bool down) {
     env_.setKeyState(vk, down);
 }
 
+bool Dk4Runner::isSubMenuOpen() const {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return false;
+    uint32_t top_win = mem_.read32(0x0059DF88u + 0x10u);
+    uint32_t root_win = mem_.read32(0x0059DF88u + 0x14u);
+    return root_win != 0u && top_win != 0u && top_win != root_win;
+}
+
+bool Dk4Runner::isOceanBaseScreen() const {
+    if (isSubMenuOpen()) return false;
+    int fw = env_.fbWidth();
+    int fh = env_.fbHeight();
+    const auto& fb = env_.fbArgb();
+    if (fw != 640 || fh != 480 || fb.size() < 640u * 480u) return false;
+    // Check black background corner of ship-sail box (524, 248) and green sail oval (596, 214)
+    uint32_t box_px = fb[248 * 640 + 524];
+    int br = (box_px >> 16) & 0xFF, bg = (box_px >> 8) & 0xFF, bb = box_px & 0xFF;
+    if (br > 20 || bg > 20 || bb > 20) return false;
+    uint32_t oval_px = fb[214 * 640 + 596];
+    int or_ = (oval_px >> 16) & 0xFF, og = (oval_px >> 8) & 0xFF, ob = oval_px & 0xFF;
+    return og > or_ + 4 && og > ob + 10 && og >= 80;
+}
+
 bool Dk4Runner::dumpFramebufferPng(const std::string& path) const {
     return writePngArgb(path, env_.fbWidth(), env_.fbHeight(), env_.fbArgb());
 }

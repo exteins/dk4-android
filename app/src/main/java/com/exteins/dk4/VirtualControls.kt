@@ -163,6 +163,163 @@ class VirtualStickView(
 }
 
 /**
+ * 8-way tactile virtual D-Pad (십자키) matching VirtualStickView's (-1..1, -1..1) callback.
+ * Supports smooth thumb sliding across arms and highlights active direction(s).
+ */
+class VirtualDpadView(
+    context: Context,
+    private val onAxisChanged: (x: Float, y: Float) -> Unit
+) : View(context) {
+
+    var keyboardMode: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    private var outX = 0f
+    private var outY = 0f
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xAA142232.toInt()
+        style = Paint.Style.FILL
+    }
+    private val activeKeyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xDD38B8A8.toInt()
+        style = Paint.Style.FILL
+    }
+    private val activeMousePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xDDD4B260.toInt()
+        style = Paint.Style.FILL
+    }
+    private val strokeKeyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC48C8B8.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 2.6f
+    }
+    private val strokeMousePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCCC8A85A.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 2.6f
+    }
+    private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xDDFFF8DC.toInt()
+        style = Paint.Style.FILL
+    }
+    private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x880C1622.toInt()
+        style = Paint.Style.FILL
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val sz = min(w, h) * 0.92f
+        val left = (w - sz) * 0.5f
+        val top = (h - sz) * 0.5f
+        val arm = sz / 3f
+        val r = arm * 0.22f
+        val stroke = if (keyboardMode) strokeKeyPaint else strokeMousePaint
+        val activeFill = if (keyboardMode) activeKeyPaint else activeMousePaint
+
+        // Cross base shape (horizontal + vertical rounded bars)
+        canvas.drawRoundRect(left + arm, top, left + arm * 2f, top + sz, r, r, bgPaint)
+        canvas.drawRoundRect(left, top + arm, left + sz, top + arm * 2f, r, r, bgPaint)
+
+        // Active arm highlights
+        if (outY < -0.2f) canvas.drawRoundRect(left + arm, top, left + arm * 2f, top + arm * 1.08f, r, r, activeFill)
+        if (outY > 0.2f) canvas.drawRoundRect(left + arm, top + arm * 1.92f, left + arm * 2f, top + sz, r, r, activeFill)
+        if (outX < -0.2f) canvas.drawRoundRect(left, top + arm, left + arm * 1.08f, top + arm * 2f, r, r, activeFill)
+        if (outX > 0.2f) canvas.drawRoundRect(left + arm * 1.92f, top + arm, left + sz, top + arm * 2f, r, r, activeFill)
+
+        // Crisp outer cross outline
+        canvas.drawRoundRect(left + arm, top, left + arm * 2f, top + sz, r, r, stroke)
+        canvas.drawRoundRect(left, top + arm, left + sz, top + arm * 2f, r, r, stroke)
+        // Center recess
+        canvas.drawCircle(w * 0.5f, h * 0.5f, arm * 0.34f, centerPaint)
+
+        // Subtle directional triangles
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val tri = arm * 0.24f
+        fun drawTri(px: Float, py: Float, dx: Float, dy: Float) {
+            val p = Path().apply {
+                moveTo(px + dx * tri, py + dy * tri)
+                lineTo(px - dx * tri * 0.7f - dy * tri * 0.85f, py - dy * tri * 0.7f + dx * tri * 0.85f)
+                lineTo(px - dx * tri * 0.7f + dy * tri * 0.85f, py - dy * tri * 0.7f - dx * tri * 0.85f)
+                close()
+            }
+            canvas.drawPath(p, arrowPaint)
+        }
+        drawTri(cx, top + arm * 0.48f, 0f, -1f)
+        drawTri(cx, top + sz - arm * 0.48f, 0f, 1f)
+        drawTri(left + arm * 0.48f, cy, -1f, 0f)
+        drawTri(left + sz - arm * 0.48f, cy, 1f, 0f)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                activePointerId = event.getPointerId(0)
+                parent?.requestDisallowInterceptTouchEvent(true)
+                updateFromPoint(event.x, event.y)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx >= 0) updateFromPoint(event.getX(idx), event.getY(idx))
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(event.actionIndex) == activePointerId) reset()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                reset()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun updateFromPoint(px: Float, py: Float) {
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+        val radius = (min(cx, cy) * 0.88f).coerceAtLeast(1f)
+        val dx = (px - cx) / radius
+        val dy = (py - cy) / radius
+        val mag = hypot(dx, dy)
+        var nx = 0f
+        var ny = 0f
+        if (mag > 0.22f) {
+            val ux = dx / mag
+            val uy = dy / mag
+            if (ux < -0.38f) nx = -1f else if (ux > 0.38f) nx = 1f
+            if (uy < -0.38f) ny = -1f else if (uy > 0.38f) ny = 1f
+        }
+        if (nx != outX || ny != outY) {
+            outX = nx
+            outY = ny
+            onAxisChanged(outX, outY)
+            invalidate()
+        }
+    }
+
+    fun reset() {
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        if (outX != 0f || outY != 0f) {
+            outX = 0f
+            outY = 0f
+            onAxisChanged(0f, 0f)
+            invalidate()
+        }
+    }
+}
+
+/**
  * Converts normalized (-1..1, -1..1) stick / D-pad axes into DH4PK's native 8-way
  * keyboard directional keys (VK_NUMPAD8/2/4/6 = North/South/West/East).
  * Uses a 0.25 deadzone and generous diagonal zone (cos 67.5° ≈ 0.383) so ship steering

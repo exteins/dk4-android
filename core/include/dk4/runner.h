@@ -38,6 +38,9 @@ public:
     bool saveState(const std::string& path);
     bool loadState(const std::string& path);
 
+    bool isSubMenuOpen() const;
+    bool isOceanBaseScreen() const;
+
     StepStats stats() const;
     const std::string& lastError() const { return last_error_; }
     const std::string& faultMessage() const { return cpu_.fault_msg; }

@@ -17,7 +17,7 @@
 namespace {
 
 struct InputEvent {
-    enum Type { MOUSE_MOVE, MOUSE_BTN, KEY } type;
+    enum Type { MOUSE_MOVE, MOUSE_BTN, KEY, SWITCH_MENU, SAIL_ROTATE } type;
     int a = 0;
     int b = 0;
 };
@@ -38,9 +38,40 @@ std::atomic<int> g_sfx_gain_x1000{1000};
 uint64_t g_btn_down_frame[2] = {0, 0};
 uint32_t g_btn_down_steps[2] = {0, 0};
 bool g_btn_pending_up[2] = {false, false};
+bool g_user_mouse_l_down = false;
 uint64_t g_key_down_frame[256] = {0};
 uint32_t g_key_down_steps[256] = {0};
 bool g_key_pending_up[256] = {false};
+
+// Seamless menu-switch macro state (Item 12)
+struct MenuSwitchState {
+    enum Phase { IDLE, ESC_HOLD, ESC_WAIT, TARGET_HOLD } phase = IDLE;
+    uint8_t target_vk = 0;
+    uint64_t phase_frame = 0;
+    int attempts = 0;
+} g_menu_sw;
+
+// Dual-channel ocean sail rotation state (Item 1: VK_LEFT/VK_RIGHT + green oval hold)
+struct SailRotateState {
+    int dir = 0; // -1 = CCW (left), +1 = CW (right), 0 = inactive
+    bool pending_stop = false;
+    uint64_t start_frame = 0;
+    uint32_t hold_steps = 0;
+    bool mouse_active = false;
+    int saved_mx = 320;
+    int saved_my = 240;
+} g_sail;
+
+void stopSailRotate(dk4::Dk4Runner* runner) {
+    if (g_sail.dir != 0 && runner) {
+        runner->sendKey(g_sail.dir < 0 ? 0x25 : 0x27, false);
+        if (g_sail.mouse_active) {
+            runner->sendMouseButton(0, false);
+            runner->sendMouseMove(g_sail.saved_mx, g_sail.saved_my);
+        }
+    }
+    g_sail = {};
+}
 
 void resetInputState() {
     {
@@ -52,12 +83,58 @@ void resetInputState() {
         g_btn_down_steps[i] = 0;
         g_btn_pending_up[i] = false;
     }
+    g_user_mouse_l_down = false;
     std::memset(g_key_down_frame, 0, sizeof(g_key_down_frame));
     std::memset(g_key_down_steps, 0, sizeof(g_key_down_steps));
     std::memset(g_key_pending_up, 0, sizeof(g_key_pending_up));
+    g_menu_sw = {};
+    g_sail = {};
+}
+
+void tickMenuSwitch(dk4::Dk4Runner& runner, uint64_t cur_frame) {
+    if (g_menu_sw.phase == MenuSwitchState::IDLE) return;
+    switch (g_menu_sw.phase) {
+        case MenuSwitchState::ESC_HOLD:
+            if (cur_frame >= g_menu_sw.phase_frame + 2) {
+                runner.sendKey(0x1B, false);
+                g_menu_sw.phase = MenuSwitchState::ESC_WAIT;
+                g_menu_sw.phase_frame = cur_frame;
+            }
+            break;
+        case MenuSwitchState::ESC_WAIT:
+            if (!runner.isSubMenuOpen()) {
+                runner.sendKey(g_menu_sw.target_vk, true);
+                g_menu_sw.phase = MenuSwitchState::TARGET_HOLD;
+                g_menu_sw.phase_frame = cur_frame;
+            } else if (cur_frame >= g_menu_sw.phase_frame + 5) {
+                if (++g_menu_sw.attempts < 4) {
+                    runner.sendKey(0x1B, true);
+                    g_menu_sw.phase = MenuSwitchState::ESC_HOLD;
+                    g_menu_sw.phase_frame = cur_frame;
+                } else {
+                    g_menu_sw.phase = MenuSwitchState::IDLE;
+                }
+            }
+            break;
+        case MenuSwitchState::TARGET_HOLD:
+            if (cur_frame >= g_menu_sw.phase_frame + 2) {
+                runner.sendKey(g_menu_sw.target_vk, false);
+                g_menu_sw.phase = MenuSwitchState::IDLE;
+            }
+            break;
+        default:
+            break;
+    }
 }
 
 void drainInputEvents(dk4::Dk4Runner& runner, uint64_t cur_frame) {
+    // 0) Advance menu-switch macro & sail minimum tap-hold pulse
+    tickMenuSwitch(runner, cur_frame);
+    if (g_sail.dir != 0 && g_sail.pending_stop &&
+        (cur_frame >= g_sail.start_frame + 10 || g_sail.hold_steps >= 14)) {
+        stopSailRotate(&runner);
+    }
+
     // 1) Release deferred button/key UP events once at least 2 frames (or 3 slices) elapsed
     for (int b = 0; b < 2; ++b) {
         if (g_btn_pending_up[b] && (cur_frame >= g_btn_down_frame[b] + 2 || g_btn_down_steps[b] >= 3)) {
@@ -81,11 +158,23 @@ void drainInputEvents(dk4::Dk4Runner& runner, uint64_t cur_frame) {
 
     for (const auto& ev : local) {
         if (ev.type == InputEvent::MOUSE_MOVE) {
-            runner.sendMouseMove(ev.a, ev.b);
+            if (!g_sail.mouse_active) {
+                runner.sendMouseMove(ev.a, ev.b);
+            } else {
+                g_sail.saved_mx = ev.a;
+                g_sail.saved_my = ev.b;
+            }
         } else if (ev.type == InputEvent::MOUSE_BTN) {
             int b = ev.a;
             bool down = (ev.b != 0);
             if (b < 0 || b > 1) continue;
+            if (b == 0) {
+                g_user_mouse_l_down = down;
+                if (down && g_sail.dir != 0) {
+                    // Yield immediately when a click/combo arrives (e.g. R1+A search or L1+R1 sail toggle)
+                    stopSailRotate(&runner);
+                }
+            }
             if (down) {
                 if (g_btn_pending_up[b]) {
                     g_btn_pending_up[b] = false;
@@ -121,6 +210,52 @@ void drainInputEvents(dk4::Dk4Runner& runner, uint64_t cur_frame) {
                     g_key_pending_up[k] = true;
                 }
             }
+        } else if (ev.type == InputEvent::SWITCH_MENU) {
+            uint8_t vk = static_cast<uint8_t>(ev.a & 0xFF);
+            // Clean up any previous in-flight menu switch
+            if (g_menu_sw.phase == MenuSwitchState::ESC_HOLD) runner.sendKey(0x1B, false);
+            else if (g_menu_sw.phase == MenuSwitchState::TARGET_HOLD) runner.sendKey(g_menu_sw.target_vk, false);
+
+            g_menu_sw.target_vk = vk;
+            g_menu_sw.attempts = 0;
+            g_menu_sw.phase_frame = cur_frame;
+            if (runner.isSubMenuOpen()) {
+                runner.sendKey(0x1B, true);
+                g_menu_sw.phase = MenuSwitchState::ESC_HOLD;
+            } else {
+                runner.sendKey(vk, true);
+                g_menu_sw.phase = MenuSwitchState::TARGET_HOLD;
+            }
+        } else if (ev.type == InputEvent::SAIL_ROTATE) {
+            int dir = ev.a < 0 ? -1 : (ev.a > 0 ? 1 : 0);
+            bool down = (ev.b != 0);
+            if (down && dir != 0) {
+                if (g_sail.dir != 0 && g_sail.dir != dir) {
+                    stopSailRotate(&runner);
+                }
+                g_sail.dir = dir;
+                g_sail.pending_stop = false;
+                g_sail.start_frame = cur_frame;
+                g_sail.hold_steps = 0;
+                runner.sendKey(dir < 0 ? 0x25 : 0x27, true);
+                if (!g_user_mouse_l_down && runner.isOceanBaseScreen()) {
+                    if (!g_sail.mouse_active) {
+                        g_sail.saved_mx = runner.env().mouse_x;
+                        g_sail.saved_my = runner.env().mouse_y;
+                    }
+                    g_sail.mouse_active = true;
+                    runner.sendMouseMove(dir < 0 ? 544 : 596, 214);
+                    runner.sendMouseButton(0, true);
+                }
+            } else if (!down && (dir == 0 || dir == g_sail.dir)) {
+                if (g_sail.dir != 0) {
+                    if (cur_frame >= g_sail.start_frame + 10 || g_sail.hold_steps >= 14) {
+                        stopSailRotate(&runner);
+                    } else {
+                        g_sail.pending_stop = true;
+                    }
+                }
+            }
         }
     }
 }
@@ -131,6 +266,9 @@ void tickPendingHoldSteps() {
     }
     for (int k = 0; k < 256; ++k) {
         if (g_key_pending_up[k]) g_key_down_steps[k]++;
+    }
+    if (g_sail.dir != 0 && g_sail.pending_stop) {
+        g_sail.hold_steps++;
     }
 }
 
@@ -284,6 +422,18 @@ JNIEXPORT void JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeKey(JNIEnv*, jobject, jint vk, jboolean down) {
     std::lock_guard<std::mutex> ilk(g_input_mutex);
     g_input_queue.push_back({InputEvent::KEY, static_cast<int>(vk & 0xFF), down == JNI_TRUE ? 1 : 0});
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeSwitchMenu(JNIEnv*, jobject, jint vk) {
+    std::lock_guard<std::mutex> ilk(g_input_mutex);
+    g_input_queue.push_back({InputEvent::SWITCH_MENU, static_cast<int>(vk & 0xFF), 1});
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeSailRotate(JNIEnv*, jobject, jint dir, jboolean down) {
+    std::lock_guard<std::mutex> ilk(g_input_mutex);
+    g_input_queue.push_back({InputEvent::SAIL_ROTATE, static_cast<int>(dir), down == JNI_TRUE ? 1 : 0});
 }
 
 JNIEXPORT void JNICALL
