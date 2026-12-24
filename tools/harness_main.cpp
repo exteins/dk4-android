@@ -44,6 +44,7 @@ int main(int argc, char** argv) {
     std::string exe_name = "DH4PK.exe";
     std::string font_path;
     std::string bold_font_path;
+    std::string font_tuning_str;
     std::string dump_png;
     int max_steps = 400;
     uint32_t insns_per_step = 2000000;
@@ -58,6 +59,7 @@ int main(int argc, char** argv) {
         else if (a == "--exe" && i + 1 < argc) exe_name = argv[++i];
         else if (a == "--font" && i + 1 < argc) font_path = argv[++i];
         else if (a == "--bold-font" && i + 1 < argc) bold_font_path = argv[++i];
+        else if (a == "--font-tuning" && i + 1 < argc) font_tuning_str = argv[++i];
         else if (a == "--dump-png" && i + 1 < argc) dump_png = argv[++i];
         else if (a == "--max-steps" && i + 1 < argc) max_steps = std::atoi(argv[++i]);
         else if (a == "--insns-per-step" && i + 1 < argc) insns_per_step = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
@@ -141,6 +143,14 @@ int main(int argc, char** argv) {
             std::printf("[FONT] Loaded Korean bold font: %s\n", bold_font_path.c_str());
         } else {
             std::fprintf(stderr, "[FONT] Warning: failed to load %s\n", bold_font_path.c_str());
+        }
+    }
+    if (!font_tuning_str.empty()) {
+        dk4::FontTuning ft;
+        if (std::sscanf(font_tuning_str.c_str(), "%d:%f:%f:%f:%f:%d:%d",
+                        &ft.bold_max_px, &ft.small_scale, &ft.large_scale,
+                        &ft.gamma_small, &ft.gamma_large, &ft.solid_cut_small, &ft.ckey_threshold) == 7) {
+            runner.setFontTuning(ft);
         }
     }
 

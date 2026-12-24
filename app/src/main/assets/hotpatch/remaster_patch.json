@@ -1,11 +1,11 @@
 {
   "font": {
-    "boldMaxPx": 14,
-    "smallScale": 1.08,
-    "largeScale": 1.00,
-    "gammaSmall": 0.52,
-    "gammaLarge": 0.72,
-    "solidCutSmall": 140,
-    "ckeyThreshold": 68
+    "boldMaxPx": 0,
+    "smallScale": 0.94,
+    "largeScale": 0.96,
+    "gammaSmall": 0.42,
+    "gammaLarge": 0.65,
+    "solidCutSmall": 115,
+    "ckeyThreshold": 64
   }
 }

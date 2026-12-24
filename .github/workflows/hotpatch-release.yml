@@ -46,16 +46,19 @@ jobs:
           mkdir -p "$PATCH_STAGE"
           cp -r app/src/main/assets/hotpatch/* "$PATCH_STAGE/" 2>/dev/null || true
 
-          # Include fonts only when requested or when fonts changed since base APK tag v${BASE_APK_VER}
+          # Include only changed fonts since base APK tag v${BASE_APK_VER} (or all if manually requested)
           INCLUDE_FONTS="${{ github.event.inputs.include_fonts }}"
-          if [ "$INCLUDE_FONTS" != "true" ] && git rev-parse "v${BASE_APK_VER}" >/dev/null 2>&1; then
-            if ! git diff --quiet "v${BASE_APK_VER}..HEAD" -- app/src/main/assets/fonts/; then
-              INCLUDE_FONTS="true"
-            fi
-          fi
           if [ "$INCLUDE_FONTS" = "true" ]; then
             mkdir -p "$PATCH_STAGE/fonts"
             cp app/src/main/assets/fonts/*.ttf "$PATCH_STAGE/fonts/" 2>/dev/null || true
+          elif git rev-parse "v${BASE_APK_VER}" >/dev/null 2>&1; then
+            CHANGED_FONTS=$(git diff --name-only --diff-filter=ACMR "v${BASE_APK_VER}..HEAD" -- app/src/main/assets/fonts/ || true)
+            if [ -n "$CHANGED_FONTS" ]; then
+              mkdir -p "$PATCH_STAGE/fonts"
+              for f in $CHANGED_FONTS; do
+                cp "$f" "$PATCH_STAGE/fonts/"
+              done
+            fi
           fi
 
           cat > "$PATCH_STAGE/patch-meta.json" <<EOF
