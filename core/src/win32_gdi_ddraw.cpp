@@ -2171,6 +2171,21 @@ void Win32Env::registerGdiDdrawApis() {
         int pen_x = start_x;
         int baseline_y = start_y + ascent;
 
+        // Precomputed gamma-enhanced alpha LUT (gamma ~0.72) keeps 12..16px Korean Gothic strokes crisp & rich
+        static const uint8_t* kAlphaLut = []() {
+            static uint8_t lut[256];
+            for (int i = 0; i < 256; ++i) {
+                double n = static_cast<double>(i) / 255.0;
+                int v = static_cast<int>(std::lround(std::pow(n, 0.72) * 255.0));
+                lut[i] = static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+            }
+            return lut;
+        }();
+        const uint32_t fg_r = (fg_argb >> 16) & 0xFFu;
+        const uint32_t fg_g = (fg_argb >> 8) & 0xFFu;
+        const uint32_t fg_b = fg_argb & 0xFFu;
+        const bool guard_ckey = s.has_src_ckey;
+
         for (uint32_t cp : cps) {
             const GlyphBitmap* g = font_renderer.getGlyph(cp, font_h);
             if (!g) continue;
@@ -2180,18 +2195,57 @@ void Win32Env::registerGdiDdrawApis() {
                 int ry = bu ? (s.height - 1 - dy) : dy;
                 uint8_t* row = base + ry * s.pitch;
                 for (int gx = 0; gx < g->w; ++gx) {
-                    uint8_t a = g->alpha[static_cast<size_t>(gy * g->w + gx)];
-                    if (a < 96) continue; // crisp 90s pixel threshold
+                    uint8_t raw_a = g->alpha[static_cast<size_t>(gy * g->w + gx)];
+                    if (raw_a < 18) continue;
                     int dx = pen_x + g->xoff + gx;
                     if (dx < 0 || dx >= s.width) continue;
-                    if (s.bpp == 16) reinterpret_cast<uint16_t*>(row)[dx] = static_cast<uint16_t>(fg_px);
-                    else if (s.bpp == 32) reinterpret_cast<uint32_t*>(row)[dx] = fg_argb & 0x00FFFFFFu;
-                    else if (s.bpp == 24) {
-                        row[dx*3+0] = static_cast<uint8_t>(fg_argb & 0xFF);
-                        row[dx*3+1] = static_cast<uint8_t>((fg_argb >> 8) & 0xFF);
-                        row[dx*3+2] = static_cast<uint8_t>((fg_argb >> 16) & 0xFF);
+                    uint32_t a = kAlphaLut[raw_a];
+
+                    if (s.bpp == 16) {
+                        uint16_t* dst = reinterpret_cast<uint16_t*>(row) + dx;
+                        uint16_t bg_px = *dst;
+                        if (guard_ckey && bg_px >= s.src_ckey_low && bg_px <= s.src_ckey_high) {
+                            // Never fringe-blend into a transparent color-key pixel
+                            if (raw_a >= 84) *dst = static_cast<uint16_t>(fg_px);
+                            continue;
+                        }
+                        if (a >= 248) {
+                            *dst = static_cast<uint16_t>(fg_px);
+                        } else {
+                            uint32_t bg_r = ((bg_px >> 11) & 0x1Fu) * 255u / 31u;
+                            uint32_t bg_g = ((bg_px >> 5) & 0x3Fu) * 255u / 63u;
+                            uint32_t bg_b = (bg_px & 0x1Fu) * 255u / 31u;
+                            uint32_t inv = 255u - a;
+                            uint32_t r = (fg_r * a + bg_r * inv + 127u) / 255u;
+                            uint32_t gr = (fg_g * a + bg_g * inv + 127u) / 255u;
+                            uint32_t b = (fg_b * a + bg_b * inv + 127u) / 255u;
+                            *dst = static_cast<uint16_t>(((r >> 3) << 11) | ((gr >> 2) << 5) | (b >> 3));
+                        }
+                    } else if (s.bpp == 32) {
+                        uint32_t* dst = reinterpret_cast<uint32_t*>(row) + dx;
+                        if (a >= 248) {
+                            *dst = fg_argb & 0x00FFFFFFu;
+                        } else {
+                            uint32_t bg = *dst;
+                            uint32_t inv = 255u - a;
+                            uint32_t r = (fg_r * a + ((bg >> 16) & 0xFFu) * inv + 127u) / 255u;
+                            uint32_t gr = (fg_g * a + ((bg >> 8) & 0xFFu) * inv + 127u) / 255u;
+                            uint32_t b = (fg_b * a + (bg & 0xFFu) * inv + 127u) / 255u;
+                            *dst = (r << 16) | (gr << 8) | b;
+                        }
+                    } else if (s.bpp == 24) {
+                        if (a >= 248) {
+                            row[dx*3+0] = static_cast<uint8_t>(fg_b);
+                            row[dx*3+1] = static_cast<uint8_t>(fg_g);
+                            row[dx*3+2] = static_cast<uint8_t>(fg_r);
+                        } else {
+                            uint32_t inv = 255u - a;
+                            row[dx*3+0] = static_cast<uint8_t>((fg_b * a + row[dx*3+0] * inv + 127u) / 255u);
+                            row[dx*3+1] = static_cast<uint8_t>((fg_g * a + row[dx*3+1] * inv + 127u) / 255u);
+                            row[dx*3+2] = static_cast<uint8_t>((fg_r * a + row[dx*3+2] * inv + 127u) / 255u);
+                        }
                     } else if (s.bpp == 8) {
-                        row[dx] = static_cast<uint8_t>(fg_px);
+                        if (raw_a >= 104) row[dx] = static_cast<uint8_t>(fg_px);
                     }
                 }
             }

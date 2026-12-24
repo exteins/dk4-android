@@ -22,6 +22,16 @@ object ReleaseNotes {
 
     val HISTORY: List<VersionEntry> = listOf(
         VersionEntry(
+            version = "v0.7.1",
+            date = "2026-12-24",
+            title = "나눔바른고딕 안티앨리어싱 폰트 · 단축 바 위치 이동 · 창 이동 추적",
+            items = listOf(
+                "폰트 가독성 전면 개선: 도트 폰트(Galmuri11) 대신 무료 고딕 폰트인 나눔바른고딕(NanumBarunGothic, CP949 전체 지원)으로 교체하고 부드러운 안티앨리어싱 알파블렌딩을 적용해 대화창·소지금·날짜·사이드바 가독성을 대폭 개선 (APK 용량도 ~4.9MB → ~2MB로 대폭 절감)",
+                "투자/교역/자동이동 단축 바 위치 이동: 4:3 게임 화면 상단(투자 금액 표시줄)을 가리던 단축 바를 우측 검은 여백(⚙ 메뉴 바로 아래) 2줄 카드로 옮겨 게임 화면을 전혀 가리지 않도록 개선",
+                "이동된 창 동적 좌표 추적: 상업/군사 투자 창이나 교역소 창을 드래그해 다른 위치로 옮겨도 RAM의 실시간 창 원점(+0x3C/+0x40)을 읽어 [💰 최대(20칸)] · [✔ 결정] · [↺ 다시] 버튼이 정확히 동작하도록 수정"
+            )
+        ),
+        VersionEntry(
             version = "v0.7.0",
             date = "2026-12-24",
             title = "즉시 항구 편의 · 자동 돛 조정 · 투자/교역 원터치 결정 · 플레이테스트 개선",
@@ -106,8 +116,8 @@ object ReleaseNotes {
         }
 
         val curVer = try {
-            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "0.7.0"
-        } catch (_: Exception) { "0.7.0" }
+            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "0.7.1"
+        } catch (_: Exception) { "0.7.1" }
 
         content.addView(TextView(activity).apply {
             text = "현재 설치 버전: v$curVer"

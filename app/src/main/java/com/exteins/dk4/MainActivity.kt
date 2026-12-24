@@ -328,13 +328,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
-    /** v0.7.0: Contextual quick-action bar for Invest (20-bag Max / 결정), Market Trade (결정 / 다시), and Auto-Sail Map (입항한다 / 바다위로). */
+    /**
+     * Compact 2-row contextual action card docked inside the right black pillarbox (below ⚙ 메뉴),
+     * so it NEVER covers the 4:3 game viewport or the Invest dialog title/cost bar.
+     */
     private fun buildContextualModalBar(dp: (Int) -> Int) {
         contextualModalBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = MobilePadUi.makeBg(this@MainActivity, 0xE60B1828.toInt(), 0xEEC8A85A.toInt(), radiusDp = 9f)
-            setPadding(dp(6), dp(4), dp(6), dp(4))
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = MobilePadUi.makeBg(this@MainActivity, 0xE60B1828.toInt(), 0xEEC8A85A.toInt(), radiusDp = 8f)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
             visibility = View.GONE
         }
         rootLayout.addView(
@@ -342,9 +345,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                Gravity.TOP or Gravity.END
             ).apply {
-                topMargin = dp(6)
+                topMargin = dp(40)
+                rightMargin = dp(6)
             }
         )
     }
@@ -364,95 +368,136 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val d = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * d).toInt()
 
-        fun addActionBtn(
+        fun makeBtn(
             label: String,
             bgColor: Int,
             strokeColor: Int,
             pressedColor: Int,
-            isLast: Boolean = false,
+            widthDp: Int,
             onClick: () -> Unit
-        ) {
-            val btn = MobilePadUi.makePadButton(
-                this,
-                label = label,
-                bgColor = bgColor,
-                pressedColor = pressedColor,
-                strokeColor = strokeColor,
-                textSizeSp = 11f,
-                minWidthDp = 64,
-                minHeightDp = 30,
-                padHDp = 8,
-                padVDp = 3,
-                onClick = onClick
-            )
+        ): TextView = MobilePadUi.makePadButton(
+            this,
+            label = label,
+            bgColor = bgColor,
+            pressedColor = pressedColor,
+            strokeColor = strokeColor,
+            textSizeSp = 10f,
+            minWidthDp = widthDp,
+            minHeightDp = 28,
+            padHDp = 3,
+            padVDp = 2,
+            onClick = onClick
+        )
+
+        fun addFullRow(btn: TextView, isLast: Boolean = false) {
             contextualModalBar.addView(
                 btn,
+                LinearLayout.LayoutParams(dp(104), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    if (!isLast) bottomMargin = dp(3)
+                }
+            )
+        }
+
+        fun addPairRow(a: TextView, b: TextView, isLast: Boolean = true) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            row.addView(a, LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = dp(4)
+            })
+            row.addView(b, LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT))
+            contextualModalBar.addView(
+                row,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    if (!isLast) rightMargin = dp(5)
+                    if (!isLast) bottomMargin = dp(3)
                 }
             )
         }
 
         when (modal) {
             "invest" -> {
-                addActionBtn(
-                    "💰 최대(20칸)",
-                    bgColor = 0xCC1E3B28.toInt(),
-                    strokeColor = 0xEE7CE098.toInt(),
-                    pressedColor = 0xEE36A858.toInt()
-                ) { NativeBridge.nativeModalAction(2) }
-                addActionBtn(
-                    "✔ 결정",
-                    bgColor = 0xCC1B3A5C.toInt(),
-                    strokeColor = 0xFFE8C860.toInt(),
-                    pressedColor = 0xEED8A838.toInt()
-                ) { NativeBridge.nativeModalAction(1) }
-                addActionBtn(
-                    "✕ 취소",
-                    bgColor = 0xCC3C1A22.toInt(),
-                    strokeColor = 0xCCE08078.toInt(),
-                    pressedColor = 0xDDD04A4A.toInt(),
+                addFullRow(
+                    makeBtn(
+                        "💰 최대(20칸)",
+                        bgColor = 0xCC1E3B28.toInt(),
+                        strokeColor = 0xEE7CE098.toInt(),
+                        pressedColor = 0xEE36A858.toInt(),
+                        widthDp = 104
+                    ) { NativeBridge.nativeModalAction(2) },
+                    isLast = false
+                )
+                addPairRow(
+                    makeBtn(
+                        "✔ 결정",
+                        bgColor = 0xCC1B3A5C.toInt(),
+                        strokeColor = 0xFFE8C860.toInt(),
+                        pressedColor = 0xEED8A838.toInt(),
+                        widthDp = 50
+                    ) { NativeBridge.nativeModalAction(1) },
+                    makeBtn(
+                        "✕ 취소",
+                        bgColor = 0xCC3C1A22.toInt(),
+                        strokeColor = 0xCCE08078.toInt(),
+                        pressedColor = 0xDDD04A4A.toInt(),
+                        widthDp = 50
+                    ) { sendKeyTap(VK_ESCAPE) },
                     isLast = true
-                ) { sendKeyTap(VK_ESCAPE) }
-                contextualModalBar.visibility = View.VISIBLE
+                )
+                contextualModalBar.visibility = if (drawerExpanded) View.GONE else View.VISIBLE
             }
             "market" -> {
-                addActionBtn(
-                    "✔ 결정",
-                    bgColor = 0xCC1B3A5C.toInt(),
-                    strokeColor = 0xFFE8C860.toInt(),
-                    pressedColor = 0xEED8A838.toInt()
-                ) { NativeBridge.nativeModalAction(1) }
-                addActionBtn(
-                    "↺ 다시",
-                    bgColor = 0xCC243044.toInt(),
-                    strokeColor = 0xCC8CC0E4.toInt(),
-                    pressedColor = 0xDD4088C0.toInt()
-                ) { NativeBridge.nativeModalAction(3) }
-                addActionBtn(
-                    "✕ 취소",
-                    bgColor = 0xCC3C1A22.toInt(),
-                    strokeColor = 0xCCE08078.toInt(),
-                    pressedColor = 0xDDD04A4A.toInt(),
+                addFullRow(
+                    makeBtn(
+                        "✔ 거래 결정",
+                        bgColor = 0xCC1B3A5C.toInt(),
+                        strokeColor = 0xFFE8C860.toInt(),
+                        pressedColor = 0xEED8A838.toInt(),
+                        widthDp = 104
+                    ) { NativeBridge.nativeModalAction(1) },
+                    isLast = false
+                )
+                addPairRow(
+                    makeBtn(
+                        "↺ 다시",
+                        bgColor = 0xCC243044.toInt(),
+                        strokeColor = 0xCC8CC0E4.toInt(),
+                        pressedColor = 0xDD4088C0.toInt(),
+                        widthDp = 50
+                    ) { NativeBridge.nativeModalAction(3) },
+                    makeBtn(
+                        "✕ 취소",
+                        bgColor = 0xCC3C1A22.toInt(),
+                        strokeColor = 0xCCE08078.toInt(),
+                        pressedColor = 0xDDD04A4A.toInt(),
+                        widthDp = 50
+                    ) { sendKeyTap(VK_ESCAPE) },
                     isLast = true
-                ) { sendKeyTap(VK_ESCAPE) }
-                contextualModalBar.visibility = View.VISIBLE
+                )
+                contextualModalBar.visibility = if (drawerExpanded) View.GONE else View.VISIBLE
             }
             "autosail" -> {
-                addActionBtn(
-                    "⚓ 입항한다",
-                    bgColor = 0xCC1B3850.toInt(),
-                    strokeColor = 0xFFE8C860.toInt(),
-                    pressedColor = 0xEED8A838.toInt()
-                ) { NativeBridge.nativeModalAction(4) }
-                addActionBtn(
-                    "🌊 바다위로",
-                    bgColor = 0xCC144048.toInt(),
-                    strokeColor = 0xEE68E0E8.toInt(),
-                    pressedColor = 0xEE2CA8B8.toInt(),
+                addFullRow(
+                    makeBtn(
+                        "⚓ 입항한다",
+                        bgColor = 0xCC1B3850.toInt(),
+                        strokeColor = 0xFFE8C860.toInt(),
+                        pressedColor = 0xEED8A838.toInt(),
+                        widthDp = 104
+                    ) { NativeBridge.nativeModalAction(4) },
+                    isLast = false
+                )
+                addFullRow(
+                    makeBtn(
+                        "🌊 바다위로",
+                        bgColor = 0xCC144048.toInt(),
+                        strokeColor = 0xEE68E0E8.toInt(),
+                        pressedColor = 0xEE2CA8B8.toInt(),
+                        widthDp = 104
+                    ) { NativeBridge.nativeModalAction(5) },
                     isLast = true
-                ) { NativeBridge.nativeModalAction(5) }
-                contextualModalBar.visibility = View.VISIBLE
+                )
+                contextualModalBar.visibility = if (drawerExpanded) View.GONE else View.VISIBLE
             }
             else -> contextualModalBar.visibility = View.GONE
         }
@@ -1174,6 +1219,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         drawerExpanded = expanded
         drawerDropdown.visibility = if (expanded) View.VISIBLE else View.GONE
         drawerToggleBtn.text = if (expanded) "✕ 닫기" else "⚙ 메뉴"
+        if (this::contextualModalBar.isInitialized) {
+            contextualModalBar.visibility =
+                if (!expanded && lastModalMode != "none" && lastModalMode.isNotEmpty()) View.VISIBLE else View.GONE
+        }
     }
 
     private fun setVirtualGamepadMode(virtualMode: Boolean) {
@@ -1793,7 +1842,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         try {
-            assets.open("fonts/Galmuri11.ttf").use { inp ->
+            assets.open("fonts/NanumBarunGothic.ttf").use { inp ->
                 NativeBridge.nativeLoadFont(inp.readBytes())
             }
         } catch (_: Exception) {

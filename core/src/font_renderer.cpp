@@ -38,21 +38,20 @@ bool FontRenderer::loadFromMemory(const uint8_t* data, size_t size) {
 }
 
 static float calcFontScale(const stbtt_fontinfo* info, int pixel_height) {
-    // Galmuri11 is authored on a 1200 unitsPerEm (100 units = 1px at 12px) pixel grid.
-    // Using ScaleForPixelHeight (ascent-descent=1400) shrinks strokes to 0.857px and drops Hangul bars.
-    // Snap 11..13px requests to exact 12px so 1:1 pixel glyphs are razor-sharp.
-    int em_px = pixel_height;
-    if (em_px >= 10 && em_px <= 13) em_px = 12;
-    else if (em_px >= 22 && em_px <= 26) em_px = 24;
-    return stbtt_ScaleForMappingEmToPixels(info, static_cast<float>(em_px));
+    // Map Win32 pixel_height cleanly to full ascent-descent cell height for any TrueType Gothic font.
+    // Apply a subtle 1.05x bump at small UI sizes (<=14px) so Hangul bowls stay open and legible at 640x480.
+    float target = static_cast<float>(pixel_height);
+    if (pixel_height <= 14) target *= 1.05f;
+    return stbtt_ScaleForPixelHeight(info, target);
 }
 
 int FontRenderer::getAscent(int pixel_height) const {
     if (!loaded_) return pixel_height;
     if (pixel_height < 8) pixel_height = 12;
     float scale = calcFontScale(&impl_->info, pixel_height);
-    // Galmuri11 Hangul sits within 1000 units above baseline (10px at 12px em) leaving 2px for descenders.
-    return static_cast<int>(std::round(1000.0f * scale));
+    int asc = 0, desc = 0, line_gap = 0;
+    stbtt_GetFontVMetrics(&impl_->info, &asc, &desc, &line_gap);
+    return static_cast<int>(std::round(static_cast<float>(asc) * scale));
 }
 
 const GlyphBitmap* FontRenderer::getGlyph(uint32_t codepoint, int pixel_height) {

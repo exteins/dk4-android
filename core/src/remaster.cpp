@@ -340,17 +340,37 @@ void Dk4Runner::queueAutoSail(int target_city_id) {
 
 bool Dk4Runner::triggerModalAction(int action) {
     if (cpu_.faulted || env_.processExited() || !reached_winmain_) return false;
+    auto readTopOrigin = [this](int& ox, int& oy) -> bool {
+        uint32_t top = mem_.read32(kUiMgrVa + 0x10u);
+        if (!top || !mem_.isValidRange(top, 0x48u)) return false;
+        ox = static_cast<int32_t>(mem_.read32(top + 0x3Cu));
+        oy = static_cast<int32_t>(mem_.read32(top + 0x40u));
+        return ox >= -100 && ox <= 640 && oy >= -100 && oy <= 480;
+    };
+
     int gx = -1, gy = -1;
+    int ox = 0, oy = 0;
     if (action == 1) {
-        // CONFIRM ('결정')
-        if (isInInvestDialog()) { gx = 306; gy = 232; }
-        else if (isInMarketTrade()) { gx = 546; gy = 272; }
+        // CONFIRM ('결정') — dynamically tracks movable dialog origin (default Invest: 208,16 -> 306,232)
+        if (isInInvestDialog() && readTopOrigin(ox, oy)) {
+            gx = ox + 98;
+            gy = oy + 216;
+        } else if (isInMarketTrade() && readTopOrigin(ox, oy)) {
+            gx = ox + 546;
+            gy = oy + 272;
+        }
     } else if (action == 2) {
-        // MAX INVEST 20 BAGS (bottom-right 20th slot)
-        if (isInInvestDialog()) { gx = 400; gy = 198; }
+        // MAX INVEST 20 BAGS (bottom-right 20th slot, default Invest: 208,16 -> 400,198)
+        if (isInInvestDialog() && readTopOrigin(ox, oy)) {
+            gx = ox + 192;
+            gy = oy + 182;
+        }
     } else if (action == 3) {
         // MARKET RESET ('다시한다')
-        if (isInMarketTrade()) { gx = 546; gy = 244; }
+        if (isInMarketTrade() && readTopOrigin(ox, oy)) {
+            gx = ox + 546;
+            gy = oy + 244;
+        }
     } else if (action == 4) {
         // AUTOSAIL MAP -> '입항한다'
         if (isInAutoSailMap()) { gx = 592; gy = 14; }
@@ -359,6 +379,8 @@ bool Dk4Runner::triggerModalAction(int action) {
         if (isInAutoSailMap()) { gx = 592; gy = 34; }
     }
     if (gx < 0 || gy < 0) return false;
+    gx = std::clamp(gx, 0, 639);
+    gy = std::clamp(gy, 0, 479);
 
     // Enqueue a single clean 3-frame click without interrupting unrelated state
     macro_steps_.clear();
@@ -960,14 +982,30 @@ std::string Dk4Runner::getGameStatusJson() const {
     else if (isInOcean()) scene = "ocean";
 
     const char* modal = "none";
-    if (isInInvestDialog()) modal = "invest";
-    else if (isInMarketTrade()) modal = "market";
-    else if (isInAutoSailMap()) modal = "autosail";
+    int win_x = -1, win_y = -1;
+    uint32_t top = mem_.read32(kUiMgrVa + 0x10u);
+    if (isInInvestDialog()) {
+        modal = "invest";
+        if (top && mem_.isValidRange(top, 0x48u)) {
+            win_x = static_cast<int32_t>(mem_.read32(top + 0x3Cu));
+            win_y = static_cast<int32_t>(mem_.read32(top + 0x40u));
+        }
+    } else if (isInMarketTrade()) {
+        modal = "market";
+        if (top && mem_.isValidRange(top, 0x48u)) {
+            win_x = static_cast<int32_t>(mem_.read32(top + 0x3Cu));
+            win_y = static_cast<int32_t>(mem_.read32(top + 0x40u));
+        }
+    } else if (isInAutoSailMap()) {
+        modal = "autosail";
+    }
 
     int cur_port = currentPortId();
     std::ostringstream os;
     os << "{\"scene\":\"" << scene << "\""
        << ",\"modal\":\"" << modal << "\""
+       << ",\"winX\":" << win_x
+       << ",\"winY\":" << win_y
        << ",\"portId\":" << cur_port
        << ",\"portName\":\"" << jsonEscape(readCityName(mem_, cur_port)) << "\""
        << ",\"inMarket\":" << (isInMarketTrade() ? "true" : "false")
