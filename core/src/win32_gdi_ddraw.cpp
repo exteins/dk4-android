@@ -2171,16 +2171,9 @@ void Win32Env::registerGdiDdrawApis() {
         int pen_x = start_x;
         int baseline_y = start_y + ascent;
 
-        // Precomputed gamma-enhanced alpha LUT (gamma ~0.72) keeps 12..16px Korean Gothic strokes crisp & rich
-        static const uint8_t* kAlphaLut = []() {
-            static uint8_t lut[256];
-            for (int i = 0; i < 256; ++i) {
-                double n = static_cast<double>(i) / 255.0;
-                int v = static_cast<int>(std::lround(std::pow(n, 0.72) * 255.0));
-                lut[i] = static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
-            }
-            return lut;
-        }();
+        const FontTuning& ft = font_renderer.tuning();
+        const uint8_t* alpha_lut = (font_h <= 14) ? font_renderer.smallAlphaLut() : font_renderer.largeAlphaLut();
+        const int ckey_cut = ft.ckey_threshold;
         const uint32_t fg_r = (fg_argb >> 16) & 0xFFu;
         const uint32_t fg_g = (fg_argb >> 8) & 0xFFu;
         const uint32_t fg_b = fg_argb & 0xFFu;
@@ -2196,17 +2189,17 @@ void Win32Env::registerGdiDdrawApis() {
                 uint8_t* row = base + ry * s.pitch;
                 for (int gx = 0; gx < g->w; ++gx) {
                     uint8_t raw_a = g->alpha[static_cast<size_t>(gy * g->w + gx)];
-                    if (raw_a < 18) continue;
+                    if (raw_a < 22) continue;
                     int dx = pen_x + g->xoff + gx;
                     if (dx < 0 || dx >= s.width) continue;
-                    uint32_t a = kAlphaLut[raw_a];
+                    uint32_t a = alpha_lut[raw_a];
 
                     if (s.bpp == 16) {
                         uint16_t* dst = reinterpret_cast<uint16_t*>(row) + dx;
                         uint16_t bg_px = *dst;
                         if (guard_ckey && bg_px >= s.src_ckey_low && bg_px <= s.src_ckey_high) {
                             // Never fringe-blend into a transparent color-key pixel
-                            if (raw_a >= 84) *dst = static_cast<uint16_t>(fg_px);
+                            if (static_cast<int>(raw_a) >= ckey_cut) *dst = static_cast<uint16_t>(fg_px);
                             continue;
                         }
                         if (a >= 248) {
@@ -2245,7 +2238,7 @@ void Win32Env::registerGdiDdrawApis() {
                             row[dx*3+2] = static_cast<uint8_t>((fg_r * a + row[dx*3+2] * inv + 127u) / 255u);
                         }
                     } else if (s.bpp == 8) {
-                        if (raw_a >= 104) row[dx] = static_cast<uint8_t>(fg_px);
+                        if (static_cast<int>(raw_a) >= ckey_cut) row[dx] = static_cast<uint8_t>(fg_px);
                     }
                 }
             }

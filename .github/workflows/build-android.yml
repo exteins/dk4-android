@@ -67,28 +67,49 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
+          VER="${TAG#v}"
           APK_OUT="dk4-pk-${TAG}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK_OUT"
+
+          ABI_VER=$(grep -oE 'NATIVE_ABI_VERSION\s*=\s*[0-9]+' app/src/main/java/com/exteins/dk4/HotPatchManager.kt | grep -oE '[0-9]+' || echo "1")
+          PATCH_STAGE="$RUNNER_TEMP/hotpatch_pkg"
+          rm -rf "$PATCH_STAGE"
+          mkdir -p "$PATCH_STAGE/fonts"
+          cp -r app/src/main/assets/hotpatch/* "$PATCH_STAGE/" 2>/dev/null || true
+          cp app/src/main/assets/fonts/*.ttf "$PATCH_STAGE/fonts/" 2>/dev/null || true
+          cat > "$PATCH_STAGE/patch-meta.json" <<EOF
+          {
+            "patchVersion": "${VER}",
+            "nativeAbiVersion": ${ABI_VER},
+            "minApkVersion": "${VER}"
+          }
+          EOF
+          cp "$PATCH_STAGE/patch-meta.json" patch-meta.json
+          HOTPATCH_ZIP="dk4-hotpatch-${TAG}.zip"
+          (cd "$PATCH_STAGE" && zip -r9 "$GITHUB_WORKSPACE/$HOTPATCH_ZIP" .)
+          ls -lh "$APK_OUT" "$HOTPATCH_ZIP" patch-meta.json
+
           NOTES_FILE="$RUNNER_TEMP/release_notes.md"
           awk -v tag="## ${TAG}" '
             index($0, tag) == 1 { found=1; next }
-            found && /^## v/ { exit }
+            found && /^## (v|patch-)/ { exit }
             found { print }
           ' RELEASE_NOTES.md > "$NOTES_FILE" || true
+
           if [ -s "$NOTES_FILE" ]; then
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" "$APK_OUT" --clobber
+              gh release upload "$TAG" "$APK_OUT" "$HOTPATCH_ZIP" patch-meta.json --clobber
               gh release edit "$TAG" --title "대항해시대4 PK Android ${TAG}" --notes-file "$NOTES_FILE"
             else
-              gh release create "$TAG" "$APK_OUT" \
+              gh release create "$TAG" "$APK_OUT" "$HOTPATCH_ZIP" patch-meta.json \
                 --title "대항해시대4 PK Android ${TAG}" \
                 --notes-file "$NOTES_FILE"
             fi
           else
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" "$APK_OUT" --clobber
+              gh release upload "$TAG" "$APK_OUT" "$HOTPATCH_ZIP" patch-meta.json --clobber
             else
-              gh release create "$TAG" "$APK_OUT" \
+              gh release create "$TAG" "$APK_OUT" "$HOTPATCH_ZIP" patch-meta.json \
                 --title "대항해시대4 PK Android ${TAG}" \
                 --generate-notes
             fi

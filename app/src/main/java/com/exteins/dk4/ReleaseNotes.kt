@@ -22,11 +22,22 @@ object ReleaseNotes {
 
     val HISTORY: List<VersionEntry> = listOf(
         VersionEntry(
+            version = "v0.8.0",
+            date = "2026-12-24",
+            title = "듀얼 웨이트 고대비 폰트 & 깃허브 마이너 핫패치 업데이트",
+            items = listOf(
+                "메뉴·상태창 가독성 대폭 개선: 12px 메뉴(항로도·보급·숙박·선박 수리·출항)와 우측 상태창(식량·물·선원·피로·날짜·특산품)에 나눔바른고딕 Bold + 고대비 감마 커브를 적용해 어두운 배경에서도 또렷한 순백색으로 출력, 16px 대화창은 나눔바른고딕 Regular로 깔끔하게 유지",
+                "마이너 업데이트 핫패치 지원: 폰트·렌더링 튜닝·패치노트 등 마이너 패치는 GitHub Releases에서 가벼운 패치 ZIP만 받아 APK 재설치 없이 앱 안에서 즉시 적용 (자동 백업 및 부팅 크래시 롤백 내장)",
+                "메이저 업데이트 자동 분기: 네이티브 C++ 엔진이나 UI 구조가 변경되는 업데이트는 기존 서명 APK 덮어쓰기 설치로 자동 전환",
+                "폰트 경량 서브셋 최적화(한글 전체 11,172자 + 기호 + 기본 한자)로 Regular + Bold 2종 탑재에도 APK 용량을 5MB 미만으로 유지"
+            )
+        ),
+        VersionEntry(
             version = "v0.7.1",
             date = "2026-12-24",
             title = "나눔바른고딕 안티앨리어싱 폰트 · 단축 바 위치 이동 · 창 이동 추적",
             items = listOf(
-                "폰트 가독성 전면 개선: 도트 폰트(Galmuri11) 대신 무료 고딕 폰트인 나눔바른고딕(NanumBarunGothic, CP949 전체 지원)으로 교체하고 부드러운 안티앨리어싱 알파블렌딩을 적용해 대화창·소지금·날짜·사이드바 가독성을 대폭 개선 (APK 용량도 ~4.9MB → ~2MB로 대폭 절감)",
+                "폰트 가독성 전면 개선: 도트 폰트(Galmuri11) 대신 무료 고딕 폰트인 나눔바른고딕(NanumBarunGothic)으로 교체하고 부드러운 안티앨리어싱 알파블렌딩을 적용",
                 "투자/교역/자동이동 단축 바 위치 이동: 4:3 게임 화면 상단(투자 금액 표시줄)을 가리던 단축 바를 우측 검은 여백(⚙ 메뉴 바로 아래) 2줄 카드로 옮겨 게임 화면을 전혀 가리지 않도록 개선",
                 "이동된 창 동적 좌표 추적: 상업/군사 투자 창이나 교역소 창을 드래그해 다른 위치로 옮겨도 RAM의 실시간 창 원점(+0x3C/+0x40)을 읽어 [💰 최대(20칸)] · [✔ 결정] · [↺ 다시] 버튼이 정확히 동작하도록 수정"
             )
@@ -115,19 +126,26 @@ object ReleaseNotes {
             setPadding(dp(16), dp(10), dp(16), dp(12))
         }
 
-        val curVer = try {
-            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "0.7.1"
-        } catch (_: Exception) { "0.7.1" }
+        val apkVer = HotPatchManager.currentApkVersion(activity)
+        val patchVer = HotPatchManager.activePatchVersion(activity)
+        val verText = if (patchVer != null && UpdateManager.compareSemver(patchVer, apkVer) > 0) {
+            "현재 버전: v$patchVer (APK v$apkVer + 핫패치 적용됨)"
+        } else {
+            "현재 설치 버전: v$apkVer"
+        }
 
         content.addView(TextView(activity).apply {
-            text = "현재 설치 버전: v$curVer"
+            text = verText
             textSize = 12.5f
             setTextColor(0xFF4A789C.toInt())
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 0, 0, dp(10))
         })
 
-        for (entry in HISTORY) {
+        val extraNotes = HotPatchManager.loadHotPatchReleaseNotes(activity)
+        val merged = (extraNotes + HISTORY).distinctBy { it.version }
+
+        for (entry in merged) {
             content.addView(TextView(activity).apply {
                 text = "${entry.version}  (${entry.date}) — ${entry.title}"
                 textSize = 14f

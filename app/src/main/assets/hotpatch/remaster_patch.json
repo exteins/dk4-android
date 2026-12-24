@@ -1,0 +1,11 @@
+{
+  "font": {
+    "boldMaxPx": 14,
+    "smallScale": 1.08,
+    "largeScale": 1.00,
+    "gammaSmall": 0.52,
+    "gammaLarge": 0.72,
+    "solidCutSmall": 140,
+    "ckeyThreshold": 68
+  }
+}

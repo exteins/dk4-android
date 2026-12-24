@@ -223,6 +223,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemUi()
 
+        val rolledBack = HotPatchManager.onAppBootStart(this)
         gamepadMapper = GamepadMapper(this)
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -292,13 +293,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         setContentView(rootLayout)
 
         uiHandler.postDelayed(remasterPollRunnable, 300L)
+        if (rolledBack) {
+            Toast.makeText(this, "이전 핫패치 오류로 안전하게 자동 복구되었습니다", Toast.LENGTH_LONG).show()
+        }
         UpdateManager.cleanupCachedUpdates(this)
-        UpdateManager.checkForUpdate(this, silent = true)
+        UpdateManager.checkForUpdate(this, silent = true, onHotPatchApplied = ::onHotPatchApplied)
 
         val localDir = File(filesDir, "dh4pk")
         if (findExeInDir(localDir) != null) {
             startGame(localDir)
         } else {
+            HotPatchManager.onAppBootSucceeded(this)
             setDrawerExpanded(true)
         }
     }
@@ -1150,7 +1155,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         val updateBtn = makeItem("업데이트") {
             setDrawerExpanded(false)
-            UpdateManager.checkForUpdate(this, silent = false)
+            UpdateManager.checkForUpdate(this, silent = false, onHotPatchApplied = ::onHotPatchApplied)
         }
         val folderBtn = MobilePadUi.makePadButton(
             this,
@@ -1842,12 +1847,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         try {
-            assets.open("fonts/NanumBarunGothic.ttf").use { inp ->
-                NativeBridge.nativeLoadFont(inp.readBytes())
-            }
+            HotPatchManager.applyFontsAndTuning(this)
         } catch (_: Exception) {
             Toast.makeText(this, "Font load warning", Toast.LENGTH_SHORT).show()
         }
+        HotPatchManager.onAppBootSucceeded(this)
 
         applyAudioVolumes()
         NativeBridge.nativeSetAutoSailTrim(autoSailTrimEnabled)
@@ -1855,6 +1859,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         running.set(true)
         paused.set(false)
         gameThread = Thread({ runGameLoop() }, "DK4GameLoop").apply { start() }
+    }
+
+    private fun onHotPatchApplied() {
+        if (running.get()) {
+            try {
+                HotPatchManager.applyFontsAndTuning(this)
+                forceRedraw.set(true)
+            } catch (_: Exception) {}
+        }
     }
 
     private fun runGameLoop() {

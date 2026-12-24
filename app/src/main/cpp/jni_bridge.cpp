@@ -322,6 +322,41 @@ Java_com_exteins_dk4_NativeBridge_nativeLoadFont(JNIEnv* env, jobject, jbyteArra
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeLoadBoldFont(JNIEnv* env, jobject, jbyteArray jFontBytes) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner || !jFontBytes) return JNI_FALSE;
+    jsize len = env->GetArrayLength(jFontBytes);
+    jbyte* ptr = env->GetByteArrayElements(jFontBytes, nullptr);
+    bool ok = false;
+    if (ptr && len > 0) {
+        ok = g_runner->loadBoldFontMemory(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(len));
+    }
+    if (ptr) env->ReleaseByteArrayElements(jFontBytes, ptr, JNI_ABORT);
+    LOGI("nativeLoadBoldFont(%d bytes) -> %s", static_cast<int>(len), ok ? "OK" : "FAIL");
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeSetFontTuning(
+        JNIEnv*, jobject,
+        jint boldMaxPx, jfloat smallScale, jfloat largeScale,
+        jfloat gammaSmall, jfloat gammaLarge, jint solidCutSmall, jint ckeyThreshold) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return;
+    dk4::FontTuning t;
+    t.bold_max_px = std::clamp(static_cast<int>(boldMaxPx), 0, 32);
+    t.small_scale = std::clamp(static_cast<float>(smallScale), 0.7f, 1.5f);
+    t.large_scale = std::clamp(static_cast<float>(largeScale), 0.7f, 1.5f);
+    t.gamma_small = std::clamp(static_cast<float>(gammaSmall), 0.2f, 1.5f);
+    t.gamma_large = std::clamp(static_cast<float>(gammaLarge), 0.2f, 1.5f);
+    t.solid_cut_small = std::clamp(static_cast<int>(solidCutSmall), 64, 255);
+    t.ckey_threshold = std::clamp(static_cast<int>(ckeyThreshold), 24, 220);
+    g_runner->setFontTuning(t);
+    LOGI("nativeSetFontTuning(bold<=%d, s=%.2f, l=%.2f, gs=%.2f, gl=%.2f, cut=%d, ck=%d)",
+         t.bold_max_px, t.small_scale, t.large_scale, t.gamma_small, t.gamma_large, t.solid_cut_small, t.ckey_threshold);
+}
+
 // Returns: 0 = faulted/exited, 1 = running (no new frame yet), 2 = new frame presented
 JNIEXPORT jint JNICALL
 Java_com_exteins_dk4_NativeBridge_nativeStepFrameTimed(JNIEnv*, jobject, jint budgetMs) {

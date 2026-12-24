@@ -43,6 +43,7 @@ int main(int argc, char** argv) {
     std::string game_dir;
     std::string exe_name = "DH4PK.exe";
     std::string font_path;
+    std::string bold_font_path;
     std::string dump_png;
     int max_steps = 400;
     uint32_t insns_per_step = 2000000;
@@ -56,6 +57,7 @@ int main(int argc, char** argv) {
         if (a == "--game-dir" && i + 1 < argc) game_dir = argv[++i];
         else if (a == "--exe" && i + 1 < argc) exe_name = argv[++i];
         else if (a == "--font" && i + 1 < argc) font_path = argv[++i];
+        else if (a == "--bold-font" && i + 1 < argc) bold_font_path = argv[++i];
         else if (a == "--dump-png" && i + 1 < argc) dump_png = argv[++i];
         else if (a == "--max-steps" && i + 1 < argc) max_steps = std::atoi(argv[++i]);
         else if (a == "--insns-per-step" && i + 1 < argc) insns_per_step = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
@@ -129,9 +131,16 @@ int main(int argc, char** argv) {
 
     if (!font_path.empty()) {
         if (runner.loadFontFile(font_path)) {
-            std::printf("[FONT] Loaded Korean pixel font: %s\n", font_path.c_str());
+            std::printf("[FONT] Loaded Korean font: %s\n", font_path.c_str());
         } else {
             std::fprintf(stderr, "[FONT] Warning: failed to load %s\n", font_path.c_str());
+        }
+    }
+    if (!bold_font_path.empty()) {
+        if (runner.loadBoldFontFile(bold_font_path)) {
+            std::printf("[FONT] Loaded Korean bold font: %s\n", bold_font_path.c_str());
+        } else {
+            std::fprintf(stderr, "[FONT] Warning: failed to load %s\n", bold_font_path.c_str());
         }
     }
 

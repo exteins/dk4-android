@@ -253,6 +253,9 @@ public:
     FontRenderer font_renderer;
     bool loadFontFile(const std::string& path) { return font_renderer.loadFromFile(path); }
     bool loadFontMemory(const uint8_t* data, size_t len) { return font_renderer.loadFromMemory(data, len); }
+    bool loadBoldFontFile(const std::string& path) { return font_renderer.loadBoldFromFile(path); }
+    bool loadBoldFontMemory(const uint8_t* data, size_t len) { return font_renderer.loadBoldFromMemory(data, len); }
+    void setFontTuning(const FontTuning& t) { font_renderer.setTuning(t); }
 
     // Remaster live Market Trade tooltip good tracker (-1 if none)
     int market_hovered_good_id = -1;

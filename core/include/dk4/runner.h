@@ -25,6 +25,9 @@ public:
     bool loadGame(const std::string& game_dir, const std::string& exe_name = "DH4PK.exe");
     bool loadFontFile(const std::string& path) { return env_.loadFontFile(path); }
     bool loadFontMemory(const uint8_t* data, size_t len) { return env_.loadFontMemory(data, len); }
+    bool loadBoldFontFile(const std::string& path) { return env_.loadBoldFontFile(path); }
+    bool loadBoldFontMemory(const uint8_t* data, size_t len) { return env_.loadBoldFontMemory(data, len); }
+    void setFontTuning(const FontTuning& t) { env_.setFontTuning(t); }
     void setTraceApi(bool enable) { env_.setTraceApi(enable); }
 
     // Execute up to max_insns (yielding early on frame present or idle PeekMessage).

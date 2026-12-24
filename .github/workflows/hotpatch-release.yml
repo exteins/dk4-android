@@ -1,0 +1,98 @@
+name: Publish Minor Hot-Patch (No APK Rebuild)
+
+on:
+  push:
+    tags: [ 'patch-*' ]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Hot-patch tag (e.g. patch-v0.8.0.1)'
+        required: true
+      include_fonts:
+        description: 'Include TTF fonts in hot-patch ZIP'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-hotpatch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Package & Publish Minor Hot-Patch ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          VER="${TAG#patch-}"
+          VER="${VER#v}"
+          BASE_APK_VER=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | cut -d'"' -f2)
+          ABI_VER=$(grep -oE 'NATIVE_ABI_VERSION\s*=\s*[0-9]+' app/src/main/java/com/exteins/dk4/HotPatchManager.kt | grep -oE '[0-9]+' || echo "1")
+
+          PATCH_STAGE="$RUNNER_TEMP/hotpatch_pkg"
+          rm -rf "$PATCH_STAGE"
+          mkdir -p "$PATCH_STAGE"
+          cp -r app/src/main/assets/hotpatch/* "$PATCH_STAGE/" 2>/dev/null || true
+
+          # Include fonts only when requested or when fonts changed since base APK tag v${BASE_APK_VER}
+          INCLUDE_FONTS="${{ github.event.inputs.include_fonts }}"
+          if [ "$INCLUDE_FONTS" != "true" ] && git rev-parse "v${BASE_APK_VER}" >/dev/null 2>&1; then
+            if ! git diff --quiet "v${BASE_APK_VER}..HEAD" -- app/src/main/assets/fonts/; then
+              INCLUDE_FONTS="true"
+            fi
+          fi
+          if [ "$INCLUDE_FONTS" = "true" ]; then
+            mkdir -p "$PATCH_STAGE/fonts"
+            cp app/src/main/assets/fonts/*.ttf "$PATCH_STAGE/fonts/" 2>/dev/null || true
+          fi
+
+          cat > "$PATCH_STAGE/patch-meta.json" <<EOF
+          {
+            "patchVersion": "${VER}",
+            "nativeAbiVersion": ${ABI_VER},
+            "minApkVersion": "${BASE_APK_VER}"
+          }
+          EOF
+          cp "$PATCH_STAGE/patch-meta.json" patch-meta.json
+
+          HOTPATCH_ZIP="dk4-hotpatch-v${VER}.zip"
+          (cd "$PATCH_STAGE" && zip -r9 "$GITHUB_WORKSPACE/$HOTPATCH_ZIP" .)
+          ls -lh "$HOTPATCH_ZIP" patch-meta.json
+
+          NOTES_FILE="$RUNNER_TEMP/release_notes.md"
+          awk -v tag1="## v${VER}" -v tag2="## ${TAG}" '
+            index($0, tag1) == 1 || index($0, tag2) == 1 { found=1; next }
+            found && /^## (v|patch-)/ { exit }
+            found { print }
+          ' RELEASE_NOTES.md > "$NOTES_FILE" || true
+
+          if [ -s "$NOTES_FILE" ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$HOTPATCH_ZIP" patch-meta.json --clobber
+              gh release edit "$TAG" --title "대항해시대4 PK 마이너 패치 v${VER}" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG" "$HOTPATCH_ZIP" patch-meta.json \
+                --title "대항해시대4 PK 마이너 패치 v${VER}" \
+                --notes-file "$NOTES_FILE"
+            fi
+          else
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$HOTPATCH_ZIP" patch-meta.json --clobber
+            else
+              gh release create "$TAG" "$HOTPATCH_ZIP" patch-meta.json \
+                --title "대항해시대4 PK 마이너 패치 v${VER}" \
+                --generate-notes
+            fi
+          fi
