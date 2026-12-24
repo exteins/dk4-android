@@ -30,6 +30,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -66,6 +67,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var surfaceView: SurfaceView
     private lateinit var statusLabel: TextView
     private lateinit var tradeAdvisorBanner: TextView
+    private lateinit var contextualModalBar: LinearLayout
     private lateinit var quickSaveBar: LinearLayout
     private lateinit var leftPadContainer: LinearLayout
     private lateinit var rightPadContainer: LinearLayout
@@ -84,6 +86,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var vStickModeBtn: TextView
     private lateinit var padShapeBtn: TextView
     private lateinit var vPadShapeBtn: TextView
+    private lateinit var autoSailTrimBtn: TextView
     private lateinit var guideQuickBtn: TextView
     private lateinit var confirmActionBtn: TextView
     private lateinit var cancelActionBtn: TextView
@@ -94,6 +97,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var drawerSpeedBtn: TextView
     private lateinit var drawerTradeAdvisorBtn: TextView
     private lateinit var drawerGuideBtn: TextView
+    private lateinit var drawerAutoSailTrimBtn: TextView
 
     private lateinit var gamepadMapper: GamepadMapper
 
@@ -104,6 +108,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private val stateBusy = AtomicBoolean(false)
     private var gameThread: Thread? = null
     private var lastTradeAdviceText: String? = null
+    private var lastModalMode: String = "none"
 
     private var gameBitmap: Bitmap? = null
     private val drawPaint = Paint()
@@ -147,6 +152,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var useVirtualGamepadMode = false        // true = 가상패드(A/B/X/Y/L/R), false = 기능패드(DH4 기능)
     private var tradeAdvisorEnabled = true           // Item 11: 교역소 시세/추천도시 ON/OFF
     private var scenarioGuideEnabled = true          // Item 13: 동료 위치/이벤트 공략 ON/OFF
+    private var autoSailTrimEnabled = false          // v0.7.0: 수동항해 시 풍향 자동 돛 조정 ON/OFF
     private var trackpadMode = false
     private var padVisible = true
     private var crispPixelMode = true
@@ -183,6 +189,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     }
                     Toast.makeText(this@MainActivity, display, Toast.LENGTH_LONG).show()
                 }
+                val gameStatusRaw = NativeBridge.nativeGetGameStatusJson()
+                val modalMode = try {
+                    if (gameStatusRaw.isNotEmpty()) JSONObject(gameStatusRaw).optString("modal", "none") else "none"
+                } catch (_: Exception) {
+                    "none"
+                }
+                if (modalMode != lastModalMode) {
+                    updateContextualModalBar(modalMode)
+                }
                 if (tradeAdvisorEnabled) {
                     val formatted = RemasterDialogs.formatTradeAdvice(NativeBridge.nativeGetMarketAdviceJson())
                     if (formatted != lastTradeAdviceText) {
@@ -199,7 +214,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     tradeAdvisorBanner.visibility = View.GONE
                 }
             }
-            uiHandler.postDelayed(this, 260L)
+            uiHandler.postDelayed(this, 220L)
         }
     }
 
@@ -216,6 +231,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         useVirtualGamepadMode = prefs.getBoolean("use_virtual_gamepad_mode", false)
         tradeAdvisorEnabled = prefs.getBoolean("trade_advisor_enabled", true)
         scenarioGuideEnabled = prefs.getBoolean("scenario_guide_enabled", true)
+        autoSailTrimEnabled = prefs.getBoolean("auto_sail_trim", false)
         trackpadMode = prefs.getBoolean("trackpad_mode", false)
         padVisible = prefs.getBoolean("pad_visible", true)
         crispPixelMode = prefs.getBoolean("crisp_pixel_mode", true)
@@ -243,6 +259,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
 
         buildTradeAdvisorBanner(::dp)
+        buildContextualModalBar(::dp)
         buildTopLeftQuickSaveBar(::dp)
         buildLeftPad(::dp)
         buildRightPad(::dp)
@@ -269,6 +286,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         applyPadShapeUi()
         applyPadLayoutModeUi()
         applyRemasterTogglesUi()
+        applyAutoSailTrimUi()
         applyPadVisibility()
         applyAudioVolumes()
         setContentView(rootLayout)
@@ -308,6 +326,136 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 bottomMargin = dp(4)
             }
         )
+    }
+
+    /** v0.7.0: Contextual quick-action bar for Invest (20-bag Max / 결정), Market Trade (결정 / 다시), and Auto-Sail Map (입항한다 / 바다위로). */
+    private fun buildContextualModalBar(dp: (Int) -> Int) {
+        contextualModalBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = MobilePadUi.makeBg(this@MainActivity, 0xE60B1828.toInt(), 0xEEC8A85A.toInt(), radiusDp = 9f)
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            visibility = View.GONE
+        }
+        rootLayout.addView(
+            contextualModalBar,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                topMargin = dp(6)
+            }
+        )
+    }
+
+    private fun sendKeyTap(vk: Int) {
+        NativeBridge.nativeKey(vk, true)
+        uiHandler.postDelayed({ NativeBridge.nativeKey(vk, false) }, 45L)
+    }
+
+    private fun updateContextualModalBar(modal: String) {
+        lastModalMode = modal
+        contextualModalBar.removeAllViews()
+        if (modal == "none" || modal.isEmpty()) {
+            contextualModalBar.visibility = View.GONE
+            return
+        }
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+
+        fun addActionBtn(
+            label: String,
+            bgColor: Int,
+            strokeColor: Int,
+            pressedColor: Int,
+            isLast: Boolean = false,
+            onClick: () -> Unit
+        ) {
+            val btn = MobilePadUi.makePadButton(
+                this,
+                label = label,
+                bgColor = bgColor,
+                pressedColor = pressedColor,
+                strokeColor = strokeColor,
+                textSizeSp = 11f,
+                minWidthDp = 64,
+                minHeightDp = 30,
+                padHDp = 8,
+                padVDp = 3,
+                onClick = onClick
+            )
+            contextualModalBar.addView(
+                btn,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    if (!isLast) rightMargin = dp(5)
+                }
+            )
+        }
+
+        when (modal) {
+            "invest" -> {
+                addActionBtn(
+                    "💰 최대(20칸)",
+                    bgColor = 0xCC1E3B28.toInt(),
+                    strokeColor = 0xEE7CE098.toInt(),
+                    pressedColor = 0xEE36A858.toInt()
+                ) { NativeBridge.nativeModalAction(2) }
+                addActionBtn(
+                    "✔ 결정",
+                    bgColor = 0xCC1B3A5C.toInt(),
+                    strokeColor = 0xFFE8C860.toInt(),
+                    pressedColor = 0xEED8A838.toInt()
+                ) { NativeBridge.nativeModalAction(1) }
+                addActionBtn(
+                    "✕ 취소",
+                    bgColor = 0xCC3C1A22.toInt(),
+                    strokeColor = 0xCCE08078.toInt(),
+                    pressedColor = 0xDDD04A4A.toInt(),
+                    isLast = true
+                ) { sendKeyTap(VK_ESCAPE) }
+                contextualModalBar.visibility = View.VISIBLE
+            }
+            "market" -> {
+                addActionBtn(
+                    "✔ 결정",
+                    bgColor = 0xCC1B3A5C.toInt(),
+                    strokeColor = 0xFFE8C860.toInt(),
+                    pressedColor = 0xEED8A838.toInt()
+                ) { NativeBridge.nativeModalAction(1) }
+                addActionBtn(
+                    "↺ 다시",
+                    bgColor = 0xCC243044.toInt(),
+                    strokeColor = 0xCC8CC0E4.toInt(),
+                    pressedColor = 0xDD4088C0.toInt()
+                ) { NativeBridge.nativeModalAction(3) }
+                addActionBtn(
+                    "✕ 취소",
+                    bgColor = 0xCC3C1A22.toInt(),
+                    strokeColor = 0xCCE08078.toInt(),
+                    pressedColor = 0xDDD04A4A.toInt(),
+                    isLast = true
+                ) { sendKeyTap(VK_ESCAPE) }
+                contextualModalBar.visibility = View.VISIBLE
+            }
+            "autosail" -> {
+                addActionBtn(
+                    "⚓ 입항한다",
+                    bgColor = 0xCC1B3850.toInt(),
+                    strokeColor = 0xFFE8C860.toInt(),
+                    pressedColor = 0xEED8A838.toInt()
+                ) { NativeBridge.nativeModalAction(4) }
+                addActionBtn(
+                    "🌊 바다위로",
+                    bgColor = 0xCC144048.toInt(),
+                    strokeColor = 0xEE68E0E8.toInt(),
+                    pressedColor = 0xEE2CA8B8.toInt(),
+                    isLast = true
+                ) { NativeBridge.nativeModalAction(5) }
+                contextualModalBar.visibility = View.VISIBLE
+            }
+            else -> contextualModalBar.visibility = View.GONE
+        }
     }
 
     /** Dedicated Top-Left Quick-Save / Instant-Load / Slot Manager + VirtualPad/FunctionPad switch. */
@@ -524,26 +672,33 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
         addPairTo(leftFuncSection, stickModeBtn, padShapeBtn, gapDp = 3)
 
-        // Row 5: Full-width L1 Sail CCW button
+        // Row 5: L1 Sail CCW | Auto-Sail Trim toggle (v0.7.0)
         val sailLeftBtn = MobilePadUi.makePadButton(
             this,
             label = "L1 돛 ◀",
             bgColor = 0xAA163834.toInt(),
             pressedColor = 0xDD38B89A.toInt(),
             strokeColor = 0xCC58D8BE.toInt(),
-            textSizeSp = 10.5f,
-            minWidthDp = padWidthDp,
+            textSizeSp = 10f,
+            minWidthDp = halfBtnDp,
             minHeightDp = 28,
-            padHDp = 6,
+            padHDp = 3,
             padVDp = 2,
             onPressChange = { down -> NativeBridge.nativeSailRotate(-1, down) }
         )
-        leftFuncSection.addView(
-            sailLeftBtn,
-            LinearLayout.LayoutParams(dp(padWidthDp), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(5)
-            }
+        autoSailTrimBtn = MobilePadUi.makePadButton(
+            this,
+            label = "자동돛",
+            bgColor = 0xAA162E34.toInt(),
+            strokeColor = 0xBB58A8B0.toInt(),
+            textSizeSp = 10f,
+            minWidthDp = halfBtnDp,
+            minHeightDp = 28,
+            padHDp = 3,
+            padVDp = 2,
+            onClick = { setAutoSailTrim(!autoSailTrimEnabled) }
         )
+        addPairTo(leftFuncSection, sailLeftBtn, autoSailTrimBtn, gapDp = 5)
         leftPadContainer.addView(leftFuncSection)
 
         // --- Virtual Gamepad Section (L2 / L1 / SELECT + Stick & Shape toggles) ---
@@ -927,6 +1082,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         drawerGuideBtn = makeItem(if (scenarioGuideEnabled) "공략ON" else "공략OFF") {
             setScenarioGuideEnabled(!scenarioGuideEnabled)
         }
+        drawerAutoSailTrimBtn = makeItem(if (autoSailTrimEnabled) "자동돛ON" else "자동돛OFF") {
+            setAutoSailTrim(!autoSailTrimEnabled)
+        }
         drawerPadLayoutBtn = makeItem(if (useVirtualGamepadMode) "가상패드" else "기능패드") {
             setVirtualGamepadMode(!useVirtualGamepadMode)
         }
@@ -949,17 +1107,31 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setDrawerExpanded(false)
             UpdateManager.checkForUpdate(this, silent = false)
         }
-        val folderBtn = makeItem("폴더") {
-            setDrawerExpanded(false)
-            openSafFolderPicker()
-        }
+        val folderBtn = MobilePadUi.makePadButton(
+            this,
+            label = "게임 폴더 변경",
+            bgColor = 0xCC16283C.toInt(),
+            textSizeSp = 9.5f,
+            minWidthDp = 106,
+            minHeightDp = 26,
+            padHDp = 4,
+            padVDp = 2,
+            onClick = {
+                setDrawerExpanded(false)
+                openSafFolderPicker()
+            }
+        )
 
         addMenuRow(drawerPadToggleBtn, drawerSpeedBtn)
         addMenuRow(drawerTouchModeBtn, drawerFilterBtn)
         addMenuRow(drawerTradeAdvisorBtn, drawerGuideBtn)
+        addMenuRow(drawerAutoSailTrimBtn, drawerPadLayoutBtn)
         addMenuRow(keyMapBtn, audioBtn)
         addMenuRow(notesBtn, updateBtn)
-        addMenuRow(drawerPadLayoutBtn, folderBtn, last = true)
+        drawerDropdown.addView(
+            folderBtn,
+            LinearLayout.LayoutParams(dp(106), LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
 
         wrapper.addView(
             drawerDropdown,
@@ -1056,6 +1228,29 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         drawerTradeAdvisorBtn.text = if (tradeAdvisorEnabled) "시세ON" else "시세OFF"
         drawerGuideBtn.text = if (scenarioGuideEnabled) "공략ON" else "공략OFF"
         guideQuickBtn.visibility = if (scenarioGuideEnabled) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun setAutoSailTrim(enabled: Boolean) {
+        autoSailTrimEnabled = enabled
+        NativeBridge.nativeSetAutoSailTrim(enabled)
+        applyAutoSailTrimUi()
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("auto_sail_trim", enabled).apply()
+        Toast.makeText(
+            this,
+            if (enabled) "수동항해 자동 돛 조정: ON (풍향 자동 추적)" else "수동항해 자동 돛 조정: OFF",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun applyAutoSailTrimUi() {
+        autoSailTrimBtn.text = if (autoSailTrimEnabled) "자동돛 ON" else "자동돛"
+        autoSailTrimBtn.background = MobilePadUi.makeBg(
+            this,
+            if (autoSailTrimEnabled) 0xDD14585A.toInt() else 0xAA162E34.toInt(),
+            if (autoSailTrimEnabled) 0xFF68F0E0.toInt() else 0xBB58A8B0.toInt()
+        )
+        drawerAutoSailTrimBtn.text = if (autoSailTrimEnabled) "자동돛ON" else "자동돛OFF"
     }
 
     private fun setStickKeyboardMode(enabled: Boolean) {
@@ -1390,6 +1585,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         Thread {
             try {
                 val ok = NativeBridge.nativeLoadState(target.absolutePath)
+                if (ok) NativeBridge.nativeSetAutoSailTrim(autoSailTrimEnabled)
                 forceRedraw.set(true)
                 if (!isFinishing && !isDestroyed) {
                     runOnUiThread {
@@ -1484,12 +1680,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         val mag = hypot(curAx, curAy)
-        val deadzone = 0.14f
+        val deadzone = 0.16f
         if (mag <= deadzone) return
 
         val normMag = ((mag - deadzone) / (1f - deadzone)).coerceIn(0f, 1f)
-        val curved = 0.25f * normMag + 0.75f * normMag * normMag
-        val baseSpeed = if (hwPrecisionMod) 130f else 340f
+        val curved = 0.15f * normMag + 0.85f * normMag * normMag * normMag
+        val baseSpeed = if (hwPrecisionMod) 95f else 230f
         val step = baseSpeed * curved * dtSec.coerceIn(0.004f, 0.05f)
         val fw = NativeBridge.nativeGetFbWidth().coerceAtLeast(1).toFloat()
         val fh = NativeBridge.nativeGetFbHeight().coerceAtLeast(1).toFloat()
@@ -1605,6 +1801,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         applyAudioVolumes()
+        NativeBridge.nativeSetAutoSailTrim(autoSailTrimEnabled)
+        updateContextualModalBar("none")
         running.set(true)
         paused.set(false)
         gameThread = Thread({ runGameLoop() }, "DK4GameLoop").apply { start() }
@@ -1862,6 +2060,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             Dk4Action.PORT_QUICK_MENU -> if (down) openPortQuickActions()
             Dk4Action.AUTO_SAIL_MENU -> if (down) openAutoSailPicker()
             Dk4Action.SCENARIO_GUIDE -> if (down) openScenarioGuide()
+            Dk4Action.TOGGLE_AUTO_SAIL_TRIM -> if (down) setAutoSailTrim(!autoSailTrimEnabled)
+            Dk4Action.MODAL_CONFIRM -> if (down) NativeBridge.nativeModalAction(1)
             Dk4Action.CYCLE_SPEED -> if (down) cycleSpeed()
             Dk4Action.TOGGLE_STICK_MODE -> if (down) {
                 setStickKeyboardMode(!stickKeyboardMode)

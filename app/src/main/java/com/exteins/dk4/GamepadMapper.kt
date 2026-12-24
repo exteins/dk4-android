@@ -36,6 +36,8 @@ enum class Dk4Action(val label: String, val holdable: Boolean = false) {
     PORT_QUICK_MENU("항구 편의 (모집/투자/출항)"),
     AUTO_SAIL_MENU("자동항해 (도시 선택)"),
     SCENARIO_GUIDE("동료/이벤트 공략 가이드"),
+    TOGGLE_AUTO_SAIL_TRIM("수동항해: 자동 돛 조정 ON/OFF"),
+    MODAL_CONFIRM("투자/교역 결정 (바로 확정)"),
     CYCLE_SPEED("배속 전환 (1x/2x/4x)"),
     TOGGLE_STICK_MODE("스틱 모드 (항해↔마우스)"),
     PRECISION_MOD("정밀 커서 (홀드)", holdable = true)

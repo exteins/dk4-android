@@ -2,7 +2,6 @@ package com.exteins.dk4
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.graphics.Color
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
@@ -14,15 +13,15 @@ import android.widget.Toast
 import org.json.JSONObject
 
 /**
- * Native Android UI modals & HUD formatters for v0.6.0 Remaster features:
- * - Item 9: Port Quick-Actions (선원 모집 / 상업 투자 / 군사 투자 / 자동 출항)
- * - Item 10: Auto-Sail Connected City Picker (자동 보급 + 출항 + 자동 이동)
- * - Item 11: Trade Good Market Price & Top-Selling Cities Overlay formatter
- * - Item 13: Scenario Companion Locator & Next Event Guide (live RAM + curated guide)
+ * Native Android UI modals & HUD formatters for Remaster features:
+ * - Port Quick-Actions (scrollable compact 2x2 grid: 선원 모집 / 상업 투자 / 군사 투자 / 자동 출항)
+ * - Auto-Sail Connected City Picker (자동 보급 + 출항 + 자동 이동)
+ * - Trade Good Market Price & Top-Selling Cities Overlay formatter
+ * - Scenario Companion Locator & Next Event Guide (fixed for all 7 protagonists via playerForceId)
  */
 object RemasterDialogs {
 
-    /** Formats nativeGetMarketAdviceJson() into a concise 3-line Korean HUD text, or null if inactive. */
+    /** Formats nativeGetMarketAdviceJson() into a clear 3-line Korean HUD text, or null if inactive. */
     fun formatTradeAdvice(jsonStr: String): String? {
         if (jsonStr.isBlank()) return null
         return try {
@@ -40,11 +39,11 @@ object RemasterDialogs {
                 else -> "보통"
             }
             val pricePart = if (buyPrice > 0) {
-                "매입 ~${buyPrice}G · 현지매각 ${sellPrice}G"
+                "매입가 ~${buyPrice}G · 시세 ${trend}%($trendTag)"
             } else {
-                "현지매각 ${sellPrice}G"
+                "이 도시 매각가 ~${sellPrice}G · 시세 ${trend}%($trendTag)"
             }
-            val line1 = "📦 $name ($cat) · 시세 ${trend}%($trendTag) · $pricePart"
+            val line1 = "📦 $name ($cat) · $pricePart"
 
             val discArr = obj.optJSONArray("discoveredTop")
             val discList = mutableListOf<String>()
@@ -57,9 +56,9 @@ object RemasterDialogs {
                 }
             }
             val line2 = if (discList.isNotEmpty()) {
-                "⛵ 발견 추천: ${discList.joinToString(" · ")}"
+                "⛵ 방문 도시 추천: ${discList.joinToString(" · ")}"
             } else {
-                "⛵ 발견 추천: 다른 발견 도시 없음"
+                "⛵ 방문 도시 추천: 다른 방문 도시 없음"
             }
 
             val worldArr = obj.optJSONArray("worldTop")
@@ -71,14 +70,14 @@ object RemasterDialogs {
                     worldList.add("$star${c.optString("name")}(${c.optString("region")}) ${c.optInt("price")}G")
                 }
             }
-            val line3 = "🌍 최고가: ${worldList.joinToString(" · ")}"
+            val line3 = "🌍 전세계 최고가: ${worldList.joinToString(" · ")}"
             "$line1\n$line2\n$line3"
         } catch (_: Exception) {
             null
         }
     }
 
-    /** Item 9: Port Building Quick-Actions (no need to enter buildings manually). */
+    /** Port Building Quick-Actions: compact scrollable 2x2 grid so 군사투자/자동출항 are never clipped. */
     fun showPortQuickActionsDialog(activity: Activity, onDismiss: () -> Unit) {
         val status = try { JSONObject(NativeBridge.nativeGetGameStatusJson()) } catch (_: Exception) { JSONObject() }
         val scene = status.optString("scene", "")
@@ -96,49 +95,62 @@ object RemasterDialogs {
         var dialog: AlertDialog? = null
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(8))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
         }
 
         box.addView(TextView(activity).apply {
-            text = "현재 정박 도시: $portName\n건물에 직접 들어가지 않고 주요 명령을 바로 실행합니다."
-            textSize = 12.5f
+            text = "현재 정박: $portName — 건물 인사·메뉴 없이 대상 화면을 바로 엽니다."
+            textSize = 12f
             setTextColor(0xFF444444.toInt())
-            setPadding(0, 0, 0, dp(10))
+            setPadding(0, 0, 0, dp(8))
         })
 
-        fun addActionBtn(title: String, subtitle: String, actionId: Int) {
-            val btn = Button(activity).apply {
-                text = "$title\n$subtitle"
-                isAllCaps = false
-                textSize = 13f
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                setOnClickListener {
-                    dialog?.dismiss()
-                    NativeBridge.nativePortQuickAction(actionId)
-                }
+        fun makeActionBtn(title: String, sub: String, actionId: Int): Button = Button(activity).apply {
+            text = "$title\n$sub"
+            isAllCaps = false
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            setOnClickListener {
+                dialog?.dismiss()
+                NativeBridge.nativePortQuickAction(actionId)
             }
-            box.addView(btn, LinearLayout.LayoutParams(
+        }
+
+        fun addGridRow(a: Button, b: Button) {
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            row.addView(a, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            })
+            row.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            box.addView(row, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(6) })
         }
 
-        addActionBtn("🍺 선원 모집 (주점)", "주점 → 선원 고용 화면으로 바로 이동", 0)
-        addActionBtn("💰 상업 투자 (교역소)", "교역소 → 상업 투자(발전도) 바로 실행", 1)
-        addActionBtn("⚔️ 군사 투자 (총독부/왕궁)", "왕궁/총독부 → 군사 투자(무장도) 바로 실행", 2)
-        addActionBtn("⛵ 자동 출항 (항구 보급 + 출항)", "자동 보급 확인 후 즉시 바다로 출항", 3)
+        addGridRow(
+            makeActionBtn("🍺 선원 모집", "주점 바로가기", 0),
+            makeActionBtn("💰 상업 투자", "교역소 20칸 바로열기", 1)
+        )
+        addGridRow(
+            makeActionBtn("⚔️ 군사 투자", "총독부 20칸 바로열기", 2),
+            makeActionBtn("⛵ 자동 출항", "보급 후 바다로", 3)
+        )
 
+        val scroll = ScrollView(activity).apply { addView(box) }
         dialog = AlertDialog.Builder(activity)
             .setTitle("$portName 항구 편의 기능")
-            .setView(box)
+            .setView(scroll)
             .setNegativeButton("닫기", null)
             .setOnDismissListener { onDismiss() }
             .create()
         dialog.show()
     }
 
-    /** Item 10: Auto-Sail City Picker (connected/discovered cities only -> auto supply + depart + auto-sail). */
+    /** Auto-Sail City Picker (connected/discovered cities only -> auto supply + depart + auto-sail). */
     fun showAutoSailDialog(activity: Activity, onDismiss: () -> Unit) {
         val raw = NativeBridge.nativeGetConnectedCitiesJson()
         val obj = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
@@ -170,7 +182,7 @@ object RemasterDialogs {
         content.addView(TextView(activity).apply {
             text = "출발지: ${if (curPortName.isNotEmpty()) curPortName else "현재 항구"} · 연결 도시 ${arr.length()}곳\n" +
                 "목적지를 누르면 자동 보급 → 출항 → 자동 이동을 바로 시작합니다.\n" +
-                "(항해실·망대에 동료가 배치되어 있어야 자동 이동이 동작합니다)"
+                "(측량실에 측량사·조타실에 조타수가 배치되어 있어야 자동 이동이 동작합니다)"
             textSize = 12f
             setTextColor(0xFF444444.toInt())
             setPadding(0, 0, 0, dp(8))
@@ -224,11 +236,12 @@ object RemasterDialogs {
         dialog.show()
     }
 
-    /** Item 13: Scenario Companion Locator & Next Event Guide (2-tab live RAM modal). */
+    /** Scenario Companion Locator & Next Event Guide (works accurately for all 7 protagonists). */
     fun showScenarioGuideDialog(activity: Activity, onDismiss: () -> Unit) {
         val raw = NativeBridge.nativeGetScenarioGuideJson()
         val obj = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
         val protagId = obj.optInt("protagId", -1)
+        val playerForceId = obj.optInt("playerForceId", 0)
         val protagName = obj.optString("protagName", "").ifEmpty {
             if (protagId in Dh4GuideData.PROTAG_NAMES.indices) Dh4GuideData.PROTAG_NAMES[protagId] else "시나리오 미진입"
         }
@@ -246,7 +259,7 @@ object RemasterDialogs {
             for (i in 0 until matesArr.length()) {
                 val m = matesArr.getJSONObject(i)
                 liveMates.add(m)
-                if (m.optInt("force", 26) == 0) recruitedCount++
+                if (m.optInt("force", 26) == playerForceId) recruitedCount++
             }
         }
 
@@ -255,7 +268,6 @@ object RemasterDialogs {
             setPadding(dp(12), dp(8), dp(12), dp(6))
         }
 
-        // Summary header
         root.addView(TextView(activity).apply {
             text = "주인공: $protagName  |  현재: $curPort  |  발견 도시: ${discCities}개  |  동료: ${recruitedCount}명"
             textSize = 12f
@@ -264,7 +276,6 @@ object RemasterDialogs {
             setPadding(0, 0, 0, dp(8))
         })
 
-        // Top tab bar: [동료 위치/영입] | [시나리오/이벤트]
         val tabBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -275,7 +286,6 @@ object RemasterDialogs {
         tabBar.addView(tabEventsBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(tabBar)
 
-        // Sub-filter bar for Mates tab
         val filterBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -294,7 +304,7 @@ object RemasterDialogs {
             setPadding(0, dp(4), 0, dp(8))
         }
         val scroll = ScrollView(activity).apply { addView(listBox) }
-        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(260)))
+        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(240)))
 
         var currentFilter = 0 // 0=미영입만, 1=전체, 2=영입완료
 
@@ -313,8 +323,8 @@ object RemasterDialogs {
                 val id = m.optInt("id", -1)
                 val name = m.optString("name", "")
                 val force = m.optInt("force", 26)
-                val recruited = (force == 0)
-                val otherForce = (force != 0 && force != 26)
+                val recruited = (force == playerForceId)
+                val otherForce = (force != playerForceId && force != 26)
                 if (currentFilter == 0 && recruited) continue
                 if (currentFilter == 2 && !recruited) continue
 

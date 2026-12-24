@@ -40,4 +40,6 @@ object NativeBridge {
     external fun nativePortQuickAction(action: Int)
     external fun nativeStartAutoSail(targetCityId: Int)
     external fun nativeConsumeAutoSailStatus(): String
+    external fun nativeSetAutoSailTrim(enabled: Boolean)
+    external fun nativeModalAction(action: Int): Boolean
 }

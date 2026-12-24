@@ -175,6 +175,9 @@ void drainInputEvents(dk4::Dk4Runner& runner, uint64_t cur_frame) {
                     stopSailRotate(&runner);
                 }
             }
+            if (down && runner.isRemasterMacroActive()) {
+                runner.clearAutoSailState();
+            }
             if (down) {
                 if (g_btn_pending_up[b]) {
                     g_btn_pending_up[b] = false;
@@ -194,6 +197,14 @@ void drainInputEvents(dk4::Dk4Runner& runner, uint64_t cur_frame) {
         } else if (ev.type == InputEvent::KEY) {
             int k = ev.a & 0xFF;
             bool down = (ev.b != 0);
+            if (down && runner.isRemasterMacroActive()) {
+                runner.clearAutoSailState();
+            }
+            // Item G: Pressing Cancel (ESC) in Auto-Sail Sea Chart cleanly returns to Port ('입항한다')
+            if (down && k == 0x1B && runner.isInAutoSailMap()) {
+                runner.triggerModalAction(4);
+                continue;
+            }
             if (down) {
                 if (g_key_pending_up[k]) {
                     g_key_pending_up[k] = false;
@@ -547,6 +558,21 @@ Java_com_exteins_dk4_NativeBridge_nativeConsumeAutoSailStatus(JNIEnv* env, jobje
     std::lock_guard<std::mutex> lk(g_mutex);
     std::string s = g_runner ? g_runner->consumeAutoSailStatus() : "";
     return env->NewStringUTF(s.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeSetAutoSailTrim(JNIEnv*, jobject, jboolean enabled) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return;
+    g_runner->setAutoSailTrim(enabled == JNI_TRUE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeModalAction(JNIEnv*, jobject, jint action) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return JNI_FALSE;
+    stopSailRotate(g_runner.get());
+    return g_runner->triggerModalAction(static_cast<int>(action)) ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

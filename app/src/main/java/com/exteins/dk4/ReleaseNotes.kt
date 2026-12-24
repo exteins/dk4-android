@@ -22,6 +22,22 @@ object ReleaseNotes {
 
     val HISTORY: List<VersionEntry> = listOf(
         VersionEntry(
+            version = "v0.7.0",
+            date = "2026-12-24",
+            title = "즉시 항구 편의 · 자동 돛 조정 · 투자/교역 원터치 결정 · 플레이테스트 개선",
+            items = listOf(
+                "항구 편의 즉시 팝업(EIP 훅) 개선: 선원 모집 · 상업 투자 · 군사 투자가 인사말/메뉴 단계를 건너뛰고 바로 열리며, 항구 편의 창을 2×2 스크롤 레이아웃으로 정리해 버튼 잘림 해결",
+                "자동출항 연타 꼬임 방지: 진행 중 재진입 차단 및 항구 외부 자동 종료 가드 적용",
+                "수동항해 '자동 돛 조정(자동돛)' 토글 추가: 좌측 패드·⚙ 메뉴·키매핑에서 ON 시 풍향과 선박 진행 방향에 맞춰 최적 돛 각도를 자동 추적",
+                "상업/군사 투자·교역소 원터치 상단 바 추가: 커서를 '결정'으로 옮기기 번거로운 창에서 [💰 최대(20칸)] · [✔ 결정] · [↺ 다시] · [✕ 취소] 바로 실행",
+                "항구 자동이동(자동항해 지도) 개선: ESC/취소 키로 바로 입항 복귀 및 상단 원터치 [⚓ 입항한다] · [🌊 바다위로] 버튼 제공",
+                "교역소 시세 안내 정확도 개선: 미개방/미판매 빈 슬롯 교역품이 노출되던 버그 수정, 혼동되던 현지매각가 문구 정리 및 '방문 도시 추천' 표기 개선",
+                "동료 위치/시나리오 공략 주인공 인식 수정: 7명 전 주인공(교타로·웃딘·티알 포함)의 실시간 세력 ID를 정확히 판별",
+                "자동항해 불가 사유 메시지 정확도 개선: 측량실(측량사)·조타실(조타수) 미배치 안내로 수정",
+                "360° 아날로그 스틱 감도 완화: 터치 시작점 기준 상대 이동 + 데드존 확대 + 3차 감속 커브로 미세 조작성 향상"
+            )
+        ),
+        VersionEntry(
             version = "v0.6.0",
             date = "2026-12-24",
             title = "대형 리마스터 & 가상패드/기능패드 전환",
@@ -90,8 +106,8 @@ object ReleaseNotes {
         }
 
         val curVer = try {
-            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "0.6.0"
-        } catch (_: Exception) { "0.6.0" }
+            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "0.7.0"
+        } catch (_: Exception) { "0.7.0" }
 
         content.addView(TextView(activity).apply {
             text = "현재 설치 버전: v$curVer"

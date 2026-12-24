@@ -15,12 +15,16 @@ constexpr uint32_t kUiMgrVa          = 0x0059DF88u;
 constexpr uint32_t kVtblOceanRoot    = 0x00548360u;
 constexpr uint32_t kVtblPortRoot     = 0x0054DFDCu;
 constexpr uint32_t kVtblMarketTrade  = 0x0054E258u;
+constexpr uint32_t kVtblInvestDialog = 0x0054EB8Cu;
+constexpr uint32_t kVtblAutoSailRoot = 0x0054ABACu;
 
-constexpr uint32_t kGameCtrlVa       = 0x0058E670u;
 constexpr uint32_t kDockedPortIdVa   = 0x0058E67Cu;
 constexpr uint32_t kLastPortIdVa     = 0x0058E69Cu;
 constexpr uint32_t kAutoSailScenePtr = 0x0058E6B8u;
 constexpr uint32_t kActiveScenePtr   = 0x0058E6C0u;
+constexpr uint32_t kActiveProtagVa   = 0x0058E6C8u; // 0..6 verified from 0x0045F9C0
+
+constexpr uint32_t kSailRelAngleVa   = 0x005A06C9u; // 0x0059E658 + 0x206C + 5
 
 constexpr uint32_t kCityStaticBase   = 0x005B7608u;
 constexpr uint32_t kCityStaticStride = 0x84u;
@@ -37,13 +41,24 @@ constexpr uint32_t kRegionStride     = 0xE0u;
 constexpr int      kRegionCount      = 21;
 
 constexpr uint32_t kForceBase        = 0x005AAB80u;
+constexpr uint32_t kForceStride      = 0x50u;
 constexpr uint32_t kCharLiveBase     = 0x005A55F4u;
 constexpr uint32_t kCharLiveStride   = 0x2Cu;
 constexpr uint32_t kCharNameBase     = 0x00550138u;
 constexpr uint32_t kCharNameStride   = 0x0Cu;
 
-constexpr uint32_t kFnDepartChoice   = 0x00491BC0u;
-constexpr uint32_t kHookAutoSailLoop = 0x004D90D5u;
+// Verified DH4PK.exe function hook addresses
+constexpr uint32_t kFnShowGreeting   = 0x00479E60u; // cdecl: ShowBuildingGreeting
+constexpr uint32_t kFnTavernMenu     = 0x00480EC0u; // thiscall(0): returns 2=선원모집, 4=나간다
+constexpr uint32_t kFnMarketMenu     = 0x00501000u; // cdecl: returns 1=상업투자, 3=나간다
+constexpr uint32_t kFnPalaceMenu     = 0x0048A5A0u; // thiscall(0): returns 1=군사투자, 7=나간다
+constexpr uint32_t kFnDepartChoice   = 0x00491BC0u; // cdecl: 0=바다위로, 1=자동이동, 2=취소
+constexpr uint32_t kHookAutoSailLoop = 0x004D90D5u; // AutoSailLoop top
+constexpr uint32_t kHookSailDraw     = 0x004A61F9u; // SailWidget::Draw (EBX=flagship, ESI=SailWidget)
+
+// Exact Protagonist ID (0..6) -> Force ID table verified from GetPlayerForceId (0x0045F9C0)
+// 0=라파엘(0), 1=호드람(2), 2=릴(1), 3=마리아(3), 4=교타로(20), 5=웃딘(13), 6=티알(21)
+static const int kProtagForceIds[7] = { 0, 2, 1, 3, 20, 13, 21 };
 
 // Trade good categories (0..18) verified directly from DH4PK.exe trade good table
 static const char* kGoodCategories[] = {
@@ -52,15 +67,14 @@ static const char* kGoodCategories[] = {
     "세공품", "보석", "의약품", "염료", "무기", "광석", "잡화"
 };
 
-// Map cultural region (0..20) -> 7 sea areas (0=북해, 1=지중해, 2=아프리카, 3=인도양, 4=동남아, 5=동아시아, 6=신대륙)
 int regionToSeaArea(int reg) {
-    if (reg >= 0 && reg <= 3) return 0;   // 영국, 플랑드르, 독일, 북유럽 -> 북해
-    if (reg >= 4 && reg <= 9) return 1;   // 포르투갈..이집트 -> 지중해
-    if (reg == 10 || reg == 11) return 2; // 서아프리카, 동아프리카 -> 아프리카
-    if (reg == 12 || reg == 13) return 3; // 아랍, 인도 -> 인도양
-    if (reg == 14 || reg == 15) return 4; // 인도차이나, 인도네시아 -> 동남아
-    if (reg >= 16 && reg <= 18) return 5; // 중국, 조선, 일본 -> 동아시아
-    if (reg == 19 || reg == 20) return 6; // 카리브 해, 멕시코 -> 신대륙
+    if (reg >= 0 && reg <= 3) return 0;   // 북해
+    if (reg >= 4 && reg <= 9) return 1;   // 지중해
+    if (reg == 10 || reg == 11) return 2; // 아프리카
+    if (reg == 12 || reg == 13) return 3; // 인도양
+    if (reg == 14 || reg == 15) return 4; // 동남아
+    if (reg >= 16 && reg <= 18) return 5; // 동아시아
+    if (reg == 19 || reg == 20) return 6; // 신대륙
     return 1;
 }
 
@@ -144,6 +158,40 @@ std::string readCharName(const GuestMemory& mem, int char_id) {
     return first;
 }
 
+struct VisiblePortGood {
+    int good_id;
+    int static_slot;
+    int raw_buy_price;
+};
+
+// Returns ONLY the specialty goods currently unlocked and sold in `port_id`
+// (matches DH4PK MarketTrade compact slot list: dev >= req_dev && live_w0 == 0).
+std::vector<VisiblePortGood> getVisiblePortGoods(const GuestMemory& mem, int port_id) {
+    std::vector<VisiblePortGood> out;
+    if (port_id < 0 || port_id >= kCityCount) return out;
+    uint32_t cs = kCityStaticBase + static_cast<uint32_t>(port_id) * kCityStaticStride;
+    uint32_t cl = kCityLiveBase + static_cast<uint32_t>(port_id) * kCityLiveStride;
+    int dev = static_cast<int>(mem.read16(cl + 0x16u));
+
+    for (int s = 0; s < 5; ++s) {
+        int gid = static_cast<int>(mem.read16(cs + 0x28u + static_cast<uint32_t>(s) * 6u));
+        int req_dev = static_cast<int>(mem.read16(cs + 0x2Au + static_cast<uint32_t>(s) * 6u));
+        if (gid < 0 || gid >= kGoodCount) continue;
+        uint16_t locked_flag = mem.read16(cl + 0x24u + static_cast<uint32_t>(s) * 6u);
+        uint16_t raw_buy = mem.read16(cl + 0x26u + static_cast<uint32_t>(s) * 6u);
+        if (locked_flag != 0u) continue; // undiscovered specialty good (e.g. Manila pepper/clove)
+        if (dev < req_dev) continue;     // requires higher commercial development (e.g. Manila gold)
+        if (raw_buy == 0u) continue;
+        out.push_back({gid, s, static_cast<int>(raw_buy)});
+    }
+    return out;
+}
+
+bool matchSig(const GuestMemory& mem, uint32_t va, const uint8_t* sig, size_t len) {
+    const uint8_t* p = mem.ptr(va, static_cast<uint32_t>(len));
+    return p != nullptr && std::memcmp(p, sig, len) == 0;
+}
+
 } // namespace
 
 bool Dk4Runner::isInPort() const {
@@ -160,17 +208,23 @@ bool Dk4Runner::isInOcean() const {
 
 bool Dk4Runner::isInAutoSailMap() const {
     if (cpu_.faulted || env_.processExited() || !reached_winmain_) return false;
+    uint32_t root = mem_.read32(kUiMgrVa + 0x14u);
+    if (root != 0u && mem_.isValidRange(root, 4) && mem_.read32(root) == kVtblAutoSailRoot) return true;
     uint32_t active = mem_.read32(kActiveScenePtr);
     uint32_t autosail = mem_.read32(kAutoSailScenePtr);
-    if (active != 0u && active == autosail) return true;
-    uint32_t top = mem_.read32(kUiMgrVa + 0x10u);
-    return !isInPort() && !isInOcean() && top != 0u && mem_.isValidRange(top, 4) && mem_.read32(top) == 0x005497DCu;
+    return active != 0u && autosail != 0u && (active == autosail || active == autosail + 0x74u);
 }
 
 bool Dk4Runner::isInMarketTrade() const {
     if (cpu_.faulted || env_.processExited() || !reached_winmain_) return false;
     uint32_t top = mem_.read32(kUiMgrVa + 0x10u);
     return top != 0u && mem_.isValidRange(top, 4) && mem_.read32(top) == kVtblMarketTrade;
+}
+
+bool Dk4Runner::isInInvestDialog() const {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return false;
+    uint32_t top = mem_.read32(kUiMgrVa + 0x10u);
+    return top != 0u && mem_.isValidRange(top, 4) && mem_.read32(top) == kVtblInvestDialog;
 }
 
 int Dk4Runner::currentPortId() const {
@@ -188,6 +242,9 @@ void Dk4Runner::clearAutoSailState() {
     departure_auto_choice_ = -1;
     pending_autosail_from_ = -1;
     pending_autosail_to_ = -1;
+    quick_bldg_ = -1;
+    quick_bldg_phase_ = 0;
+    quick_skip_greeting_ = false;
     if (macro_input_active_) {
         sendMouseButton(0, false);
         sendKey(0x1B, false);
@@ -203,6 +260,10 @@ void Dk4Runner::clearAutoSailState() {
 }
 
 void Dk4Runner::queuePortQuickAction(int action) {
+    // Re-entrancy guard: ignore repeated taps while a port/depart action is already executing!
+    if (isRemasterMacroActive() || quick_bldg_phase_ == 1) {
+        return;
+    }
     clearAutoSailState();
     if (!isInPort()) {
         autosail_status_ = "err:항구 안에서만 사용할 수 있습니다";
@@ -215,42 +276,34 @@ void Dk4Runner::queuePortQuickAction(int action) {
     macro_phase_frame_ = env_.frameCounter();
 
     if (action == 0) {
-        // 선원 모집: 주점 (62, 72) -> 인사 넘김(Enter) -> Down x2 -> Enter
+        // 선원 모집 (Instant EIP-hooked Tavern -> skips greeting & menu, auto-exits tavern when done!)
+        quick_bldg_ = 0;
+        quick_bldg_phase_ = 1;
+        quick_skip_greeting_ = true;
         macro_steps_.push_back({MacroStep::CLICK, 62, 72});
-        macro_steps_.push_back({MacroStep::WAIT, 12, 0});
-        macro_steps_.push_back({MacroStep::KEY_TAP, 0x0D, 3});
-        macro_steps_.push_back({MacroStep::WAIT, 8, 0});
-        macro_steps_.push_back({MacroStep::KEY_TAP, 0x28, 3});
-        macro_steps_.push_back({MacroStep::WAIT, 4, 0});
-        macro_steps_.push_back({MacroStep::KEY_TAP, 0x28, 3});
-        macro_steps_.push_back({MacroStep::WAIT, 4, 0});
-        macro_steps_.push_back({MacroStep::KEY_TAP, 0x0D, 3});
     } else if (action == 1) {
-        // 상업 투자: 교역소 (62, 165) -> 인사 넘김(Enter) -> Down x1 -> Enter
+        // 상업 투자 (Instant EIP-hooked Market -> skips greeting & menu, auto-exits market when done!)
+        quick_bldg_ = 1;
+        quick_bldg_phase_ = 1;
+        quick_skip_greeting_ = true;
         macro_steps_.push_back({MacroStep::CLICK, 62, 165});
-        macro_steps_.push_back({MacroStep::WAIT, 12, 0});
-        macro_steps_.push_back({MacroStep::KEY_TAP, 0x0D, 3});
-        macro_steps_.push_back({MacroStep::WAIT, 8, 0});
-        macro_steps_.push_back({MacroStep::KEY_TAP, 0x28, 3});
-        macro_steps_.push_back({MacroStep::WAIT, 4, 0});
-        macro_steps_.push_back({MacroStep::KEY_TAP, 0x0D, 3});
     } else if (action == 2) {
-        // 군사 투자: 왕궁/총독부 (250, 48) -> 메뉴 첫 항목(군사 투자) Enter
+        // 군사 투자 (Instant EIP-hooked Palace -> skips menu, auto-exits palace when done!)
+        quick_bldg_ = 2;
+        quick_bldg_phase_ = 1;
+        quick_skip_greeting_ = true;
         macro_steps_.push_back({MacroStep::CLICK, 250, 48});
-        macro_steps_.push_back({MacroStep::WAIT, 12, 0});
-        macro_steps_.push_back({MacroStep::KEY_TAP, 0x0D, 3});
-        macro_steps_.push_back({MacroStep::WAIT, 8, 0});
-        macro_steps_.push_back({MacroStep::KEY_TAP, 0x0D, 3});
     } else if (action == 3) {
-        // 자동 출항: 항구 (436, 265) -> 보급/출항 자동 확인 -> 바다 위로(choice 0)
+        // 자동 출항 (Harbor -> supply confirm -> depart -> 바다 위로, strictly guarded)
         departure_auto_choice_ = 0;
         macro_steps_.push_back({MacroStep::CLICK, 436, 265});
-        macro_steps_.push_back({MacroStep::WAIT, 12, 0});
+        macro_steps_.push_back({MacroStep::WAIT, 10, 0});
         macro_steps_.push_back({MacroStep::UNTIL_LEAVE_PORT, 0, 0});
     }
 }
 
 void Dk4Runner::queueAutoSail(int target_city_id) {
+    if (isRemasterMacroActive()) return;
     clearAutoSailState();
     if (target_city_id < 0 || target_city_id >= kCityCount) {
         autosail_status_ = "err:잘못된 목적지 도시입니다";
@@ -281,8 +334,40 @@ void Dk4Runner::queueAutoSail(int target_city_id) {
     macro_phase_frame_ = env_.frameCounter();
 
     macro_steps_.push_back({MacroStep::CLICK, 436, 265});
-    macro_steps_.push_back({MacroStep::WAIT, 12, 0});
+    macro_steps_.push_back({MacroStep::WAIT, 10, 0});
     macro_steps_.push_back({MacroStep::UNTIL_LEAVE_PORT, 0, 0});
+}
+
+bool Dk4Runner::triggerModalAction(int action) {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return false;
+    int gx = -1, gy = -1;
+    if (action == 1) {
+        // CONFIRM ('결정')
+        if (isInInvestDialog()) { gx = 306; gy = 232; }
+        else if (isInMarketTrade()) { gx = 546; gy = 272; }
+    } else if (action == 2) {
+        // MAX INVEST 20 BAGS (bottom-right 20th slot)
+        if (isInInvestDialog()) { gx = 400; gy = 198; }
+    } else if (action == 3) {
+        // MARKET RESET ('다시한다')
+        if (isInMarketTrade()) { gx = 546; gy = 244; }
+    } else if (action == 4) {
+        // AUTOSAIL MAP -> '입항한다'
+        if (isInAutoSailMap()) { gx = 592; gy = 14; }
+    } else if (action == 5) {
+        // AUTOSAIL MAP -> '바다위로'
+        if (isInAutoSailMap()) { gx = 592; gy = 34; }
+    }
+    if (gx < 0 || gy < 0) return false;
+
+    // Enqueue a single clean 3-frame click without interrupting unrelated state
+    macro_steps_.clear();
+    macro_idx_ = 0;
+    macro_unwinding_ = false;
+    macro_input_active_ = false;
+    macro_phase_frame_ = env_.frameCounter();
+    macro_steps_.push_back({MacroStep::CLICK, gx, gy});
+    return true;
 }
 
 void Dk4Runner::tickRemasterMacro() {
@@ -354,7 +439,8 @@ void Dk4Runner::tickRemasterMacro() {
             break;
         }
         case MacroStep::UNTIL_LEAVE_PORT:
-            if (!isInPort()) {
+            // Strict safety guard: stop immediately once we left Port OR if Harbor dialog was canceled
+            if (!isInPort() || !isSubMenuOpen()) {
                 if (macro_input_active_) {
                     sendKey(0x0D, false);
                     macro_input_active_ = false;
@@ -365,7 +451,7 @@ void Dk4Runner::tickRemasterMacro() {
             }
             if (!macro_input_active_) {
                 if (cur < macro_phase_frame_) return;
-                if (macro_leave_taps_ >= 8) {
+                if (macro_leave_taps_ >= 6) {
                     clearAutoSailState();
                     return;
                 }
@@ -376,7 +462,7 @@ void Dk4Runner::tickRemasterMacro() {
             } else if (cur >= macro_phase_frame_ + 3) {
                 sendKey(0x0D, false);
                 macro_input_active_ = false;
-                macro_phase_frame_ = cur + 10; // wait 10 frames before next Enter if still in port
+                macro_phase_frame_ = cur + 10;
             }
             break;
     }
@@ -389,11 +475,94 @@ std::string Dk4Runner::consumeAutoSailStatus() {
 }
 
 void Dk4Runner::installRemasterHooks() {
-    // 1) Harbor departure choice menu (0x00491BC0):
-    //    0 = 바다 위로, 1 = 자동 이동, 2 = 취소
+    // 1) Skip initial building greeting speech bubble during direct Port Quick-Actions
+    static const uint8_t kSigGreeting[] = {0x8B, 0x4C, 0x24, 0x08, 0x8D, 0x44, 0x24, 0x0C};
+    if (matchSig(mem_, kFnShowGreeting, kSigGreeting, sizeof(kSigGreeting))) {
+        cpu_.addEipHook(kFnShowGreeting, [this](X86Cpu& c) -> bool {
+            if (!quick_skip_greeting_) return false;
+            quick_skip_greeting_ = false;
+            uint32_t ret_eip = mem_.read32(c.regs[ESP]);
+            c.regs[ESP] += 4u;
+            c.regs[EAX] = 0u;
+            c.eip = ret_eip;
+            return true;
+        });
+    }
+
+    // 2) Instant Tavern menu hook (0x00480EC0): 2=선원을 모은다, 4=술집에서 나간다
+    static const uint8_t kSigTavern[] = {0x81, 0xEC, 0xC0, 0x00, 0x00, 0x00, 0x53, 0x56};
+    if (matchSig(mem_, kFnTavernMenu, kSigTavern, sizeof(kSigTavern))) {
+        cpu_.addEipHook(kFnTavernMenu, [this](X86Cpu& c) -> bool {
+            if (quick_bldg_ != 0) return false;
+            uint32_t ret_val = 4u;
+            if (quick_bldg_phase_ == 1) {
+                ret_val = 2u; // 선원을 모은다
+                quick_bldg_phase_ = 2;
+                quick_skip_greeting_ = false;
+            } else {
+                ret_val = 4u; // 나간다
+                quick_bldg_ = -1;
+                quick_bldg_phase_ = 0;
+            }
+            uint32_t ret_eip = mem_.read32(c.regs[ESP]);
+            c.regs[ESP] += 4u;
+            c.regs[EAX] = ret_val;
+            c.eip = ret_eip;
+            return true;
+        });
+    }
+
+    // 3) Instant Market menu hook (0x00501000): 1=상업 투자, 3=교역소에서 나간다
+    static const uint8_t kSigMarket[] = {0x6A, 0x04, 0x68, 0xA8, 0x60, 0x58, 0x00, 0xE8};
+    if (matchSig(mem_, kFnMarketMenu, kSigMarket, sizeof(kSigMarket))) {
+        cpu_.addEipHook(kFnMarketMenu, [this](X86Cpu& c) -> bool {
+            if (quick_bldg_ != 1) return false;
+            uint32_t ret_val = 3u;
+            if (quick_bldg_phase_ == 1) {
+                ret_val = 1u; // 상업 투자
+                quick_bldg_phase_ = 2;
+                quick_skip_greeting_ = true; // skip the 1-line "투자해 준단 말인가?" so 20-bag grid pops up immediately!
+            } else {
+                ret_val = 3u; // 나간다
+                quick_bldg_ = -1;
+                quick_bldg_phase_ = 0;
+                quick_skip_greeting_ = false;
+            }
+            uint32_t ret_eip = mem_.read32(c.regs[ESP]);
+            c.regs[ESP] += 4u;
+            c.regs[EAX] = ret_val;
+            c.eip = ret_eip;
+            return true;
+        });
+    }
+
+    // 4) Instant Palace menu hook (0x0048A5A0): 1=군사 투자, 7=왕궁에서 나간다
+    static const uint8_t kSigPalace[] = {0x81, 0xEC, 0x80, 0x00, 0x00, 0x00, 0x53, 0x56};
+    if (matchSig(mem_, kFnPalaceMenu, kSigPalace, sizeof(kSigPalace))) {
+        cpu_.addEipHook(kFnPalaceMenu, [this](X86Cpu& c) -> bool {
+            if (quick_bldg_ != 2) return false;
+            uint32_t ret_val = 7u;
+            if (quick_bldg_phase_ == 1) {
+                ret_val = 1u; // 군사 투자
+                quick_bldg_phase_ = 2;
+                quick_skip_greeting_ = true; // skip the 1-line King intro so 20-bag grid pops up immediately!
+            } else {
+                ret_val = 7u; // 나간다
+                quick_bldg_ = -1;
+                quick_bldg_phase_ = 0;
+                quick_skip_greeting_ = false;
+            }
+            uint32_t ret_eip = mem_.read32(c.regs[ESP]);
+            c.regs[ESP] += 4u;
+            c.regs[EAX] = ret_val;
+            c.eip = ret_eip;
+            return true;
+        });
+    }
+
+    // 5) Harbor departure choice menu (0x00491BC0): 0=바다 위로, 1=자동 이동, 2=취소
     static const uint8_t kSigDepartChoice[] = {0x83, 0xEC, 0x30, 0xB8, 0x01, 0x00, 0x00, 0x00};
-    const uint8_t* p1 = mem_.ptr(kFnDepartChoice, sizeof(kSigDepartChoice));
-    if (p1 && std::memcmp(p1, kSigDepartChoice, sizeof(kSigDepartChoice)) == 0) {
+    if (matchSig(mem_, kFnDepartChoice, kSigDepartChoice, sizeof(kSigDepartChoice))) {
         cpu_.addEipHook(kFnDepartChoice, [this](X86Cpu& c) -> bool {
             if (departure_auto_choice_ < 0) return false;
             int choice = departure_auto_choice_;
@@ -406,11 +575,9 @@ void Dk4Runner::installRemasterHooks() {
         });
     }
 
-    // 2) AutoSailLoop top (0x004D90D5):
-    //    EDI = AutoSailScreen*, ESI = AutoSailScreen* + 0x74
+    // 6) AutoSailLoop top (0x004D90D5): EDI = AutoSailScreen*, ESI = AutoSailScreen* + 0x74
     static const uint8_t kSigAutoLoop[] = {0x39, 0x5E, 0xAC, 0x0F, 0x84};
-    const uint8_t* p2 = mem_.ptr(kHookAutoSailLoop, sizeof(kSigAutoLoop));
-    if (p2 && std::memcmp(p2, kSigAutoLoop, sizeof(kSigAutoLoop)) == 0) {
+    if (matchSig(mem_, kHookAutoSailLoop, kSigAutoLoop, sizeof(kSigAutoLoop))) {
         cpu_.addEipHook(kHookAutoSailLoop, [this](X86Cpu& c) -> bool {
             if (pending_autosail_to_ < 0 || pending_autosail_to_ >= kCityCount) return false;
             int from_city = pending_autosail_from_;
@@ -431,20 +598,20 @@ void Dk4Runner::installRemasterHooks() {
                 return false;
             }
 
-            // Verify DH4PK native CanAutoSail(from_city, to_city) -> 0=OK, 1=unconnected, 2=no navigator, 3=no lookout, 4=busy
+            // DH4PK native CanAutoSail(from_city, to_city) verified from 0x004D93F0:
+            // 0=OK, 1=연결 항로 없음, 2=조타수(post 5) 미배치, 3=측량사(post 3) 미배치, 4=이미 항해 중
             uint32_t can_res = c.callGuestThiscall(0x004D93F0u, screen, {
                 static_cast<uint32_t>(from_city),
                 static_cast<uint32_t>(to_city)
             });
             if (can_res != 0u) {
                 if (can_res == 1u) autosail_status_ = "err:연결된 항로가 없어 자동항해가 불가능합니다";
-                else if (can_res == 2u) autosail_status_ = "err:항해실에 항해사가 배치되지 않았습니다";
-                else if (can_res == 3u) autosail_status_ = "err:망대에 감시원이 배치되지 않았습니다";
+                else if (can_res == 2u) autosail_status_ = "err:조타실에 조타수가 배치되지 않아 자동항해가 불가능합니다";
+                else if (can_res == 3u) autosail_status_ = "err:측량실에 측량사가 배치되지 않아 자동항해가 불가능합니다";
                 else autosail_status_ = "err:자동항해를 시작할 수 없는 상태입니다";
                 return false;
             }
 
-            // Set native player fleet route: PlayerFleet::SetAutoSailRoute(from_city, to_city)
             uint32_t fleet_mgr = c.callGuestCdecl(0x00403693u, {});
             if (!fleet_mgr) return false;
             uint32_t fleet_idx = c.callGuestThiscall(0x004013FCu, fleet_mgr, {});
@@ -454,7 +621,6 @@ void Dk4Runner::installRemasterHooks() {
                 static_cast<uint32_t>(to_city)
             });
 
-            // Trigger GameEvent(1) -> enter 3D Ocean Auto-Sail (mirrors 0x004D989C..0x004D98CF)
             uint32_t orig_esp = c.regs[ESP];
             uint32_t ev_buf = orig_esp - 0x40u;
             c.regs[ESP] = ev_buf - 0x10u;
@@ -464,35 +630,80 @@ void Dk4Runner::installRemasterHooks() {
             c.regs[ESP] = orig_esp;
 
             if (post_res != 0u) {
-                mem_.write32(screen_74 - 0x54u, 0u); // exit AutoSailLoop cleanly into sailing
+                mem_.write32(screen_74 - 0x54u, 0u);
             }
             autosail_status_ = "ok:" + readCityName(mem_, to_city);
+            return false;
+        });
+    }
+
+    // 7) Auto-Sail Trim observer hook inside SailWidget::Draw (0x004A61F9):
+    //    EBX = player flagship (+0x18 = ship_heading u8)
+    //    ESI = SailWidget (+0x2C = wind_angle u8, +0x30 = wind_strength s32)
+    //    Optimal sail angle maximizing DH4PK thrust cos(s - rel_wind)*cos(s) is s = clamp(rel_wind / 2, -63, +63)!
+    static const uint8_t kSigSailDraw[] = {0x8A, 0x53, 0x18, 0xD1, 0xF8};
+    if (matchSig(mem_, kHookSailDraw, kSigSailDraw, sizeof(kSigSailDraw))) {
+        cpu_.addEipHook(kHookSailDraw, [this](X86Cpu& c) -> bool {
+            if (!auto_sail_trim_ || isSubMenuOpen()) return false;
+            uint32_t flagship = c.regs[EBX];
+            uint32_t widget = c.regs[ESI];
+            if (!flagship || !widget || !mem_.isValidRange(flagship, 0x20u) || !mem_.isValidRange(widget, 0x38u)) {
+                return false;
+            }
+            int32_t wind_str = static_cast<int32_t>(mem_.read32(widget + 0x30u));
+            if (wind_str <= 0) return false;
+
+            uint8_t ship_hdg = mem_.read8(flagship + 0x18u);
+            uint8_t wind_ang = mem_.read8(widget + 0x2Cu);
+            int rel_wind = static_cast<int>(static_cast<int8_t>(wind_ang - ship_hdg));
+            int target_rel = std::clamp(rel_wind / 2, -0x3F, 0x3F);
+
+            int cur_rel = static_cast<int>(static_cast<int8_t>(mem_.read8(kSailRelAngleVa)));
+            int delta = target_rel - cur_rel;
+            if (delta != 0) {
+                int step = std::clamp(delta, -3, 3);
+                int next_rel = std::clamp(cur_rel + step, -0x3F, 0x3F);
+                mem_.write8(kSailRelAngleVa, static_cast<uint8_t>(next_rel & 0xFF));
+            }
             return false;
         });
     }
 }
 
 std::string Dk4Runner::getMarketAdviceJson() const {
-    if (!isInMarketTrade()) return {};
+    if (!isInMarketTrade()) {
+        return {};
+    }
     int port_id = currentPortId();
     if (port_id < 0 || port_id >= kCityCount) return {};
 
-    // Primary signal: TextOutA tooltip detection (if seen within recent frames)
-    int gid = -1;
-    if (env_.market_hovered_good_id >= 0 && env_.market_hovered_good_id < kGoodCount &&
-        env_.frameCounter() <= env_.market_hovered_frame + 180u) {
-        gid = env_.market_hovered_good_id;
-    }
+    auto visible_goods = getVisiblePortGoods(mem_, port_id);
 
-    // Fallback signal: direct mouse rect over the 5 port specialty slots (x=12..302, y=220..308)
-    if (gid < 0 && env_.mouse_y >= 220 && env_.mouse_y <= 308 && env_.mouse_x >= 12 && env_.mouse_x <= 302) {
+    int gid = -1;
+    int raw_buy_price = 0;
+
+    // 1) If cursor is inside the 5 specialty-slot row (x=12..302, y=220..308), ONLY show unlocked/visible slots!
+    if (env_.mouse_y >= 220 && env_.mouse_y <= 308 && env_.mouse_x >= 12 && env_.mouse_x <= 302) {
         int slot = (env_.mouse_x - 12) / 58;
-        if (slot >= 0 && slot < 5) {
-            uint32_t sbase = kCityStaticBase + static_cast<uint32_t>(port_id) * kCityStaticStride;
-            uint16_t slot_gid = mem_.read16(sbase + 0x28u + static_cast<uint32_t>(slot) * 6u);
-            if (slot_gid < kGoodCount) gid = static_cast<int>(slot_gid);
+        if (slot >= 0 && slot < static_cast<int>(visible_goods.size())) {
+            gid = visible_goods[slot].good_id;
+            raw_buy_price = visible_goods[slot].raw_buy_price;
+        } else {
+            // Cursor is on an EMPTY or LOCKED specialty slot -> hide banner completely!
+            return {};
+        }
+    } else if (env_.market_hovered_good_id >= 0 && env_.market_hovered_good_id < kGoodCount &&
+               env_.frameCounter() <= env_.market_hovered_frame + 24u) {
+        // 2) Cursor is over ship cargo or selling slots: use freshly rendered black tooltip text!
+        gid = env_.market_hovered_good_id;
+        for (const auto& vg : visible_goods) {
+            if (vg.good_id == gid) {
+                raw_buy_price = vg.raw_buy_price;
+                break;
+            }
         }
     }
+
     if (gid < 0 || gid >= kGoodCount) return {};
 
     std::string good_name = readGoodName(mem_, gid);
@@ -513,19 +724,7 @@ std::string Dk4Runner::getMarketAdviceJson() const {
     int cur_reg_sell = static_cast<int>(mem_.read16(
         kRegionBase + static_cast<uint32_t>(cur_reg) * kRegionStride + 0x0Cu + static_cast<uint32_t>(gid) * 2u));
     int cur_sell_price = (cur_reg_sell * cur_trend) / 100;
-
-    // Check if this port sells gid as a specialty good (for approximate buy price)
-    int cur_buy_price = 0;
-    for (int slot = 0; slot < 5; ++slot) {
-        uint16_t sgid = mem_.read16(cur_sbase + 0x28u + static_cast<uint32_t>(slot) * 6u);
-        if (static_cast<int>(sgid) == gid) {
-            uint16_t raw_buy = mem_.read16(cur_lbase + 0x26u + static_cast<uint32_t>(slot) * 6u);
-            if (raw_buy > 0) {
-                cur_buy_price = (static_cast<int>(raw_buy) * cur_trend) / 100;
-            }
-            break;
-        }
-    }
+    int cur_buy_price = raw_buy_price > 0 ? (raw_buy_price * cur_trend) / 100 : 0;
 
     struct CityOffer {
         int id;
@@ -577,14 +776,12 @@ std::string Dk4Runner::getMarketAdviceJson() const {
     std::sort(disc_offers.begin(), disc_offers.end(), cmpPrice);
     std::sort(all_offers.begin(), all_offers.end(), cmpPrice);
 
-    // Pick top 3 discovered (deduplicating identical region if > 3 available)
     std::vector<CityOffer> top_disc;
     for (const auto& o : disc_offers) {
         if (top_disc.size() >= 3) break;
         top_disc.push_back(o);
     }
 
-    // Pick top 3 world cities from distinct cultural regions so player gets broad trade-route advice
     std::vector<CityOffer> top_world;
     uint32_t used_reg_mask = 0;
     for (const auto& o : all_offers) {
@@ -653,7 +850,7 @@ std::string Dk4Runner::getConnectedCitiesJson() const {
         if (in_port && c == cur_port) continue;
         uint32_t cl = kCityLiveBase + static_cast<uint32_t>(c) * kCityLiveStride;
         uint32_t flags = mem_.read32(cl + 0x08u);
-        if ((flags & 0x02u) == 0u) continue; // only discovered / auto-sailable cities
+        if ((flags & 0x02u) == 0u) continue;
 
         uint32_t cs = kCityStaticBase + static_cast<uint32_t>(c) * kCityStaticStride;
         int reg = static_cast<int>(mem_.read8(cs + 0x25u));
@@ -704,17 +901,12 @@ std::string Dk4Runner::getConnectedCitiesJson() const {
 std::string Dk4Runner::getScenarioGuideJson() const {
     if (cpu_.faulted || env_.processExited() || !reached_winmain_) return "{}";
 
-    // Detect active protagonist (Char[0..6] whose force_id == 0)
-    int protag_id = -1;
-    for (int i = 0; i < 7; ++i) {
-        uint8_t fid = mem_.read8(kCharLiveBase + static_cast<uint32_t>(i) * kCharLiveStride + 0x08u);
-        if (fid == 0u) {
-            protag_id = i;
-            break;
-        }
-    }
+    // Exact active protagonist ID (0..6) & force ID from GetPlayerForceId (0x0045F9C0)
+    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+    if (protag_id < 0 || protag_id >= 7) protag_id = 0;
+    int player_force_id = kProtagForceIds[protag_id];
 
-    uint32_t gold = mem_.read32(kForceBase + 0x08u);
+    uint32_t gold = mem_.read32(kForceBase + static_cast<uint32_t>(player_force_id) * kForceStride + 0x08u);
     int cur_port = currentPortId();
     int disc_count = 0;
     uint32_t sea_area_mask = 0;
@@ -730,7 +922,8 @@ std::string Dk4Runner::getScenarioGuideJson() const {
 
     std::ostringstream os;
     os << "{\"protagId\":" << protag_id
-       << ",\"protagName\":\"" << jsonEscape(protag_id >= 0 ? readCharName(mem_, protag_id) : "") << "\""
+       << ",\"playerForceId\":" << player_force_id
+       << ",\"protagName\":\"" << jsonEscape(readCharName(mem_, protag_id)) << "\""
        << ",\"gold\":" << gold
        << ",\"curPortId\":" << cur_port
        << ",\"curPortName\":\"" << jsonEscape(readCityName(mem_, cur_port)) << "\""
@@ -738,7 +931,6 @@ std::string Dk4Runner::getScenarioGuideJson() const {
        << ",\"seaAreaMask\":" << sea_area_mask
        << ",\"mates\":[";
 
-    // Characters 7..38 are all 32 recruitable companions in DH4PK
     for (int id = 7; id <= 38; ++id) {
         if (id > 7) os << ",";
         uint32_t cbase = kCharLiveBase + static_cast<uint32_t>(id) * kCharLiveStride;
@@ -760,21 +952,27 @@ std::string Dk4Runner::getScenarioGuideJson() const {
 
 std::string Dk4Runner::getGameStatusJson() const {
     if (cpu_.faulted || env_.processExited() || !reached_winmain_) {
-        return "{\"scene\":\"boot\"}";
+        return "{\"scene\":\"boot\",\"modal\":\"none\"}";
     }
     const char* scene = "other";
     if (isInPort()) scene = "port";
     else if (isInAutoSailMap()) scene = "autosail";
     else if (isInOcean()) scene = "ocean";
 
-    bool in_mkt = isInMarketTrade();
+    const char* modal = "none";
+    if (isInInvestDialog()) modal = "invest";
+    else if (isInMarketTrade()) modal = "market";
+    else if (isInAutoSailMap()) modal = "autosail";
+
     int cur_port = currentPortId();
     std::ostringstream os;
     os << "{\"scene\":\"" << scene << "\""
+       << ",\"modal\":\"" << modal << "\""
        << ",\"portId\":" << cur_port
        << ",\"portName\":\"" << jsonEscape(readCityName(mem_, cur_port)) << "\""
-       << ",\"inMarket\":" << (in_mkt ? "true" : "false")
-       << ",\"subMenu\":" << (isSubMenuOpen() ? "true" : "false") << "}";
+       << ",\"inMarket\":" << (isInMarketTrade() ? "true" : "false")
+       << ",\"subMenu\":" << (isSubMenuOpen() ? "true" : "false")
+       << ",\"autoSailTrim\":" << (auto_sail_trim_ ? "true" : "false") << "}";
     return os.str();
 }
 

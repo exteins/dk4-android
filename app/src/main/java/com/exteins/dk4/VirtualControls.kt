@@ -32,6 +32,9 @@ class VirtualStickView(
 
     private var normX = 0f
     private var normY = 0f
+    private var anchorX = 0f
+    private var anchorY = 0f
+    private var hasAnchor = false
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -110,7 +113,14 @@ class VirtualStickView(
             MotionEvent.ACTION_DOWN -> {
                 activePointerId = event.getPointerId(0)
                 parent?.requestDisallowInterceptTouchEvent(true)
-                updateFromPoint(event.x, event.y)
+                // Anchor neutral origin at touch-down so lightly touching/brushing never jumps!
+                anchorX = event.x
+                anchorY = event.y
+                hasAnchor = true
+                normX = 0f
+                normY = 0f
+                onAxisChanged(0f, 0f)
+                invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -134,18 +144,20 @@ class VirtualStickView(
     }
 
     private fun updateFromPoint(px: Float, py: Float) {
-        val cx = width * 0.5f
-        val cy = height * 0.5f
-        val radius = (min(cx, cy) * 0.86f).coerceAtLeast(1f)
+        val cx = if (hasAnchor) anchorX else width * 0.5f
+        val cy = if (hasAnchor) anchorY else height * 0.5f
+        val radius = (min(width, height) * 0.44f).coerceAtLeast(1f)
         val dx = (px - cx) / radius
         val dy = (py - cy) / radius
         val mag = hypot(dx, dy)
-        if (mag > 1f) {
-            normX = dx / mag
-            normY = dy / mag
+        val innerDeadzone = 0.18f
+        if (mag <= innerDeadzone) {
+            normX = 0f
+            normY = 0f
         } else {
-            normX = dx
-            normY = dy
+            val scaled = ((mag - innerDeadzone) / (1f - innerDeadzone)).coerceIn(0f, 1f)
+            normX = (dx / mag) * scaled
+            normY = (dy / mag) * scaled
         }
         onAxisChanged(normX, normY)
         invalidate()
@@ -153,6 +165,7 @@ class VirtualStickView(
 
     fun reset() {
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        hasAnchor = false
         if (normX != 0f || normY != 0f) {
             normX = 0f
             normY = 0f
@@ -333,7 +346,7 @@ class KeyboardDirectionDriver(
         const val VK_NUMPAD2 = 0x62 // Down / South
         const val VK_NUMPAD4 = 0x64 // Left / West
         const val VK_NUMPAD6 = 0x66 // Right / East
-        private const val DEADZONE = 0.25f
+        private const val DEADZONE = 0.30f
         private const val DIAG_THRESHOLD = 0.38f
     }
 

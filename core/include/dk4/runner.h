@@ -52,12 +52,20 @@ public:
     std::string getScenarioGuideJson() const;
     std::string getGameStatusJson() const;
 
-    // v0.6.0 Harbor auto-depart, port quick-actions & auto-sail macro controls
+    // v0.6.0 / v0.7.0 Harbor auto-depart, instant port quick-actions, auto-sail, auto-sail-trim & modals
     // action: 0=선원모집, 1=상업투자, 2=군사투자, 3=자동출항
     void queuePortQuickAction(int action);
     void queueAutoSail(int target_city_id);
+    bool isRemasterMacroActive() const { return !macro_steps_.empty() && macro_idx_ < macro_steps_.size(); }
     void clearAutoSailState();
     std::string consumeAutoSailStatus();
+
+    // v0.7.0 Auto-sail trim (자동 돛 조정) & contextual modal actions
+    void setAutoSailTrim(bool enabled) { auto_sail_trim_ = enabled; }
+    bool isAutoSailTrimEnabled() const { return auto_sail_trim_; }
+    bool isInInvestDialog() const;
+    // modalAction: 1=CONFIRM, 2=MAX_INVEST_20, 3=MARKET_RESET, 4=AUTOSAIL_ENTER_PORT, 5=AUTOSAIL_TO_OCEAN
+    bool triggerModalAction(int action);
 
     StepStats stats() const;
     const std::string& lastError() const { return last_error_; }
@@ -87,6 +95,14 @@ private:
     int pending_autosail_from_ = -1;
     int pending_autosail_to_ = -1;
     std::string autosail_status_;
+
+    // Instant direct building-action EIP hook state (-1=off, 0=tavern, 1=market, 2=palace)
+    int quick_bldg_ = -1;
+    int quick_bldg_phase_ = 0; // 1=select target action, 2=auto-exit building on return
+    bool quick_skip_greeting_ = false;
+
+    // Auto-sail trim (자동 돛 조정)
+    bool auto_sail_trim_ = false;
 
     // Automated Port / Auto-Sail macro runner
     std::vector<MacroStep> macro_steps_;
