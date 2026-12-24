@@ -1,0 +1,130 @@
+package com.exteins.dk4
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.graphics.Color
+import android.graphics.Typeface
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
+/**
+ * In-app version-by-version Release Notes viewer accessible from ⚙ 메뉴 → 패치노트.
+ */
+object ReleaseNotes {
+
+    data class VersionEntry(
+        val version: String,
+        val date: String,
+        val title: String,
+        val items: List<String>
+    )
+
+    val HISTORY: List<VersionEntry> = listOf(
+        VersionEntry(
+            version = "v0.6.0",
+            date = "2026-12-24",
+            title = "대형 리마스터 & 가상패드/기능패드 전환",
+            items = listOf(
+                "360° 아날로그 스틱 및 십자키 크기 확대 (110dp → 132dp)로 조작감 개선",
+                "가상패드 ↔ 기능패드 원터치 전환 버튼 추가 (가상패드 모드에서는 A/B/X/Y · L1/L2/R1/R2 · START/SELECT 버튼 노출 및 커스텀 키매핑/콤보 지원)",
+                "항구 편의 바로가기 추가: 건물에 직접 들어가지 않아도 주점 선원 모집 · 교역소 상업 투자 · 왕궁/총독부 군사 투자 · 자동 출항 즉시 실행",
+                "자동항해 도시 선택창 추가: 연결(발견)된 도시 목록에서 목적지 선택 시 자동 보급 → 출항 → 자동 이동까지 원스톱 실행",
+                "교역소 실시간 시세 & 최고가 추천 도시 안내 배너 추가 (발견 도시 TOP 3 + 전세계 최고가 TOP 3, ⚙ 메뉴 ON/OFF 지원)",
+                "시나리오 동료 위치/영입 상태(실시간 RAM 연동) 및 다음 이벤트·패자의 증표 공략 가이드 추가 (⚙ 메뉴 ON/OFF 지원)",
+                "인앱 패치노트 메뉴 추가 및 GitHub 릴리스 자동 패치노트 연동"
+            )
+        ),
+        VersionEntry(
+            version = "v0.5.0",
+            date = "2026-12-24",
+            title = "조작감·UI 전면 개편 및 키매핑 콤보",
+            items = listOf(
+                "해상 돛 좌/우 회전(L1/R1 및 가상버튼) 이중 채널 입력 및 GetKeyState 토글 비트 수정",
+                "상단 ⚙ 메뉴 슬림 세로 드롭다운 개편 및 배속 버튼을 메뉴 내부로 이동",
+                "좌상단 빠른 저장 / 빠른 로드 / 슬롯 관리 전용 바 분리",
+                "해상 4대 명령 버튼 완비 (전투 · 탐색 · 정박 · 돛전개), 불필요한 Tab 버튼 제거",
+                "십자키 ↔ 360° 스틱 전환 및 블루투스 컨트롤러 키매핑(2버튼 조합 R1+A, L1+R1 등) 지원",
+                "메뉴 열린 상태에서 다른 메뉴 버튼 누르면 자동 닫기 후 즉시 전환"
+            )
+        ),
+        VersionEntry(
+            version = "v0.4.0",
+            date = "2026-12-24",
+            title = "인스턴트 세이브스테이트 & 자동 업데이트",
+            items = listOf(
+                "즉시 저장/불러오기(zlib 세이브스테이트, 자동저장 + 슬롯 1~3)",
+                "픽셀 선명 필터(Nearest) / 부드럽게 전환 및 BGM/SFX 개별 음량 조절",
+                "GitHub Releases 연동 인앱 자동 업데이트 확인 및 APK 설치 지원"
+            )
+        ),
+        VersionEntry(
+            version = "v0.3.0",
+            date = "2026-12-23",
+            title = "해상 선박 렌더링·폰트 선명화·앱 브랜딩",
+            items = listOf(
+                "해상 항해 중 선박이 간헐적으로 사라지던 D3D 미러링/컬링 이슈 수정",
+                "한글 비트맵 픽셀 폰트(Galmuri11) 선명도 대폭 향상",
+                "앱 이름 '대항해시대4 PK' 및 전용 아이콘 적용, 고정 서명 키로 덮어쓰기 업데이트 지원"
+            )
+        ),
+        VersionEntry(
+            version = "v0.2.0",
+            date = "2026-12-23",
+            title = "경량 Win32 HLE 실행기 최초 릴리스",
+            items = listOf(
+                "5MB 미만 경량 안드로이드 네이티브 x86/Win32 HLE 실행기 구동 성공",
+                "KoeiLZ / 렌더링 핫루프 네이티브 가속 적용으로 끊김 및 화면 전환 지연 개선",
+                "DirectSound/CD-Audio(Track01~MP3) 오디오 및 SAF 폴더 불러오기 지원"
+            )
+        )
+    )
+
+    fun showDialog(activity: Activity, onDismiss: () -> Unit = {}) {
+        val d = activity.resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(12))
+        }
+
+        val curVer = try {
+            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "0.6.0"
+        } catch (_: Exception) { "0.6.0" }
+
+        content.addView(TextView(activity).apply {
+            text = "현재 설치 버전: v$curVer"
+            textSize = 12.5f
+            setTextColor(0xFF4A789C.toInt())
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        for (entry in HISTORY) {
+            content.addView(TextView(activity).apply {
+                text = "${entry.version}  (${entry.date}) — ${entry.title}"
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(0xFF1A3650.toInt())
+                setPadding(0, dp(8), 0, dp(4))
+            })
+            val bullets = entry.items.joinToString("\n") { "• $it" }
+            content.addView(TextView(activity).apply {
+                text = bullets
+                textSize = 12.5f
+                setTextColor(0xFF2B2B2B.toInt())
+                setLineSpacing(dp(2).toFloat(), 1.0f)
+                setPadding(dp(4), 0, 0, dp(6))
+            })
+        }
+
+        val scroll = ScrollView(activity).apply { addView(content) }
+        AlertDialog.Builder(activity)
+            .setTitle("업데이트 노트 (패치노트)")
+            .setView(scroll)
+            .setPositiveButton("닫기", null)
+            .setOnDismissListener { onDismiss() }
+            .show()
+    }
+}

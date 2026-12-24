@@ -40,6 +40,24 @@ public:
 
     bool isSubMenuOpen() const;
     bool isOceanBaseScreen() const;
+    bool isInPort() const;
+    bool isInOcean() const;
+    bool isInAutoSailMap() const;
+    bool isInMarketTrade() const;
+    int currentPortId() const;
+
+    // v0.6.0 Remaster live RAM readers (JSON UTF-8)
+    std::string getMarketAdviceJson() const;
+    std::string getConnectedCitiesJson() const;
+    std::string getScenarioGuideJson() const;
+    std::string getGameStatusJson() const;
+
+    // v0.6.0 Harbor auto-depart, port quick-actions & auto-sail macro controls
+    // action: 0=선원모집, 1=상업투자, 2=군사투자, 3=자동출항
+    void queuePortQuickAction(int action);
+    void queueAutoSail(int target_city_id);
+    void clearAutoSailState();
+    std::string consumeAutoSailStatus();
 
     StepStats stats() const;
     const std::string& lastError() const { return last_error_; }
@@ -50,11 +68,34 @@ public:
     Win32Env& env() { return env_; }
 
 private:
+    void installRemasterHooks();
+    void tickRemasterMacro();
+
+    struct MacroStep {
+        enum Kind { WAIT, CLICK, KEY_TAP, UNTIL_LEAVE_PORT } kind = WAIT;
+        int a = 0; // x or vk or frames
+        int b = 0; // y or hold_frames
+    };
+
     GuestMemory mem_;
     X86Cpu cpu_;
     Win32Env env_;
     bool reached_winmain_ = false;
     std::string last_error_;
+
+    int departure_auto_choice_ = -1;
+    int pending_autosail_from_ = -1;
+    int pending_autosail_to_ = -1;
+    std::string autosail_status_;
+
+    // Automated Port / Auto-Sail macro runner
+    std::vector<MacroStep> macro_steps_;
+    size_t macro_idx_ = 0;
+    uint64_t macro_phase_frame_ = 0;
+    bool macro_unwinding_ = false;
+    bool macro_input_active_ = false;
+    int macro_unwind_tries_ = 0;
+    int macro_leave_taps_ = 0;
 };
 
 } // namespace dk4

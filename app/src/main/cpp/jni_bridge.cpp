@@ -481,6 +481,7 @@ Java_com_exteins_dk4_NativeBridge_nativeLoadState(JNIEnv* env, jobject, jstring 
     const char* p = env->GetStringUTFChars(jPath, nullptr);
     bool ok = p && g_runner->loadState(p);
     if (ok) {
+        g_runner->clearAutoSailState();
         g_fb_w.store(g_runner->env().fbWidth(), std::memory_order_relaxed);
         g_fb_h.store(g_runner->env().fbHeight(), std::memory_order_relaxed);
     } else {
@@ -495,6 +496,57 @@ Java_com_exteins_dk4_NativeBridge_nativeGetFault(JNIEnv* env, jobject) {
     std::lock_guard<std::mutex> lk(g_mutex);
     std::string msg = g_runner ? g_runner->faultMessage() : "";
     return env->NewStringUTF(msg.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeGetGameStatusJson(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    std::string s = g_runner ? g_runner->getGameStatusJson() : "{}";
+    return env->NewStringUTF(s.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeGetMarketAdviceJson(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    std::string s = g_runner ? g_runner->getMarketAdviceJson() : "";
+    return env->NewStringUTF(s.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeGetConnectedCitiesJson(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    std::string s = g_runner ? g_runner->getConnectedCitiesJson() : "{}";
+    return env->NewStringUTF(s.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeGetScenarioGuideJson(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    std::string s = g_runner ? g_runner->getScenarioGuideJson() : "{}";
+    return env->NewStringUTF(s.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativePortQuickAction(JNIEnv*, jobject, jint action) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return;
+    stopSailRotate(g_runner.get());
+    g_runner->queuePortQuickAction(static_cast<int>(action));
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeStartAutoSail(JNIEnv*, jobject, jint targetCityId) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return;
+    stopSailRotate(g_runner.get());
+    g_runner->queueAutoSail(static_cast<int>(targetCityId));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeConsumeAutoSailStatus(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    std::string s = g_runner ? g_runner->consumeAutoSailStatus() : "";
+    return env->NewStringUTF(s.c_str());
 }
 
 } // extern "C"

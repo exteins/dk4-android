@@ -8,7 +8,7 @@
 #include <vector>
 
 struct ScriptEvent {
-    enum Type { CLICK_L, CLICK_R, KEY, DUMP_PNG, SAVE_STATE, LOAD_STATE };
+    enum Type { CLICK_L, CLICK_R, KEY, DUMP_PNG, SAVE_STATE, LOAD_STATE, PORT_ACTION, AUTO_SAIL, DUMP_REMASTER };
     Type type;
     uint64_t frame = 0; // non-black frame trigger
     int x = 0;
@@ -100,6 +100,16 @@ int main(int argc, char** argv) {
                                      : (a == "--save-state" ? ScriptEvent::SAVE_STATE : ScriptEvent::LOAD_STATE);
                 events.push_back({tp, f, 0, 0, 0, spec.substr(sep + 1), false});
             }
+        } else if ((a == "--port-action" || a == "--auto-sail") && i + 1 < argc) {
+            std::string spec = argv[++i];
+            unsigned long long f = 0; int val = 0;
+            if (std::sscanf(spec.c_str(), "%llu:%d", &f, &val) == 2) {
+                events.push_back({a == "--port-action" ? ScriptEvent::PORT_ACTION : ScriptEvent::AUTO_SAIL,
+                                  f, val, 0, 0, "", false});
+            }
+        } else if (a == "--dump-remaster" && i + 1 < argc) {
+            uint64_t f = std::strtoull(argv[++i], nullptr, 10);
+            events.push_back({ScriptEvent::DUMP_REMASTER, f, 0, 0, 0, "", false});
         } else if (a == "--help" || a == "-h") { printUsage(argv[0]); return 0; }
         else { std::fprintf(stderr, "Unknown arg: %s\n", a.c_str()); return 1; }
     }
@@ -179,6 +189,22 @@ int main(int argc, char** argv) {
                     std::printf("[STATE] Frame %llu: loadState(%s) -> %s\n",
                                 static_cast<unsigned long long>(non_black_frames), ev.path.c_str(), ok ? "OK" : "FAIL");
                     last_frame_counter = runner.env().frameCounter();
+                } else if (ev.type == ScriptEvent::PORT_ACTION) {
+                    std::printf("[REMASTER] Frame %llu: queuePortQuickAction(%d)\n",
+                                static_cast<unsigned long long>(non_black_frames), ev.x);
+                    runner.queuePortQuickAction(ev.x);
+                } else if (ev.type == ScriptEvent::AUTO_SAIL) {
+                    std::printf("[REMASTER] Frame %llu: queueAutoSail(%d)\n",
+                                static_cast<unsigned long long>(non_black_frames), ev.x);
+                    runner.queueAutoSail(ev.x);
+                } else if (ev.type == ScriptEvent::DUMP_REMASTER) {
+                    std::printf("[REMASTER] Frame %llu:\n  STATUS: %s\n  MARKET: %s\n  CITIES: %s\n  GUIDE: %s\n  AUTOSAIL_STATUS: %s\n",
+                                static_cast<unsigned long long>(non_black_frames),
+                                runner.getGameStatusJson().c_str(),
+                                runner.getMarketAdviceJson().c_str(),
+                                runner.getConnectedCitiesJson().c_str(),
+                                runner.getScenarioGuideJson().c_str(),
+                                runner.consumeAutoSailStatus().c_str());
                 }
                 std::fflush(stdout);
             }

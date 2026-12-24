@@ -31,4 +31,13 @@ object NativeBridge {
     external fun nativeSaveState(path: String): Boolean
     external fun nativeLoadState(path: String): Boolean
     external fun nativeGetFault(): String
+
+    // v0.6.0 Remaster features
+    external fun nativeGetGameStatusJson(): String
+    external fun nativeGetMarketAdviceJson(): String
+    external fun nativeGetConnectedCitiesJson(): String
+    external fun nativeGetScenarioGuideJson(): String
+    external fun nativePortQuickAction(action: Int)
+    external fun nativeStartAutoSail(targetCityId: Int)
+    external fun nativeConsumeAutoSailStatus(): String
 }

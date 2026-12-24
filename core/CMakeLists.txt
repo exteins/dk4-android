@@ -19,6 +19,7 @@ add_library(dk4core STATIC
     src/font_renderer.cpp
     src/png_writer.cpp
     src/runner.cpp
+    src/remaster.cpp
     src/savestate.cpp
 )
 

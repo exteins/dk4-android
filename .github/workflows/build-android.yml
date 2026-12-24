@@ -69,10 +69,27 @@ jobs:
           TAG="${GITHUB_REF#refs/tags/}"
           APK_OUT="dk4-pk-${TAG}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK_OUT"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_OUT" --clobber
+          NOTES_FILE="$RUNNER_TEMP/release_notes.md"
+          awk -v tag="## ${TAG}" '
+            index($0, tag) == 1 { found=1; next }
+            found && /^## v/ { exit }
+            found { print }
+          ' RELEASE_NOTES.md > "$NOTES_FILE" || true
+          if [ -s "$NOTES_FILE" ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$APK_OUT" --clobber
+              gh release edit "$TAG" --title "대항해시대4 PK Android ${TAG}" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG" "$APK_OUT" \
+                --title "대항해시대4 PK Android ${TAG}" \
+                --notes-file "$NOTES_FILE"
+            fi
           else
-            gh release create "$TAG" "$APK_OUT" \
-              --title "대항해시대4 PK Android ${TAG}" \
-              --generate-notes
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$APK_OUT" --clobber
+            else
+              gh release create "$TAG" "$APK_OUT" \
+                --title "대항해시대4 PK Android ${TAG}" \
+                --generate-notes
+            fi
           fi

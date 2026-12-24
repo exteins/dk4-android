@@ -65,23 +65,35 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var rootLayout: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var statusLabel: TextView
+    private lateinit var tradeAdvisorBanner: TextView
     private lateinit var quickSaveBar: LinearLayout
     private lateinit var leftPadContainer: LinearLayout
     private lateinit var rightPadContainer: LinearLayout
+    private lateinit var leftFuncSection: LinearLayout
+    private lateinit var leftVirtualSection: LinearLayout
+    private lateinit var rightFuncSection: LinearLayout
+    private lateinit var rightVirtualSection: LinearLayout
     private lateinit var drawerDropdown: LinearLayout
     private lateinit var drawerToggleBtn: TextView
     private lateinit var virtualStick: VirtualStickView
     private lateinit var virtualDpad: VirtualDpadView
 
     // Dynamic state-reflective buttons
+    private lateinit var padLayoutSwitchBtn: TextView
     private lateinit var stickModeBtn: TextView
+    private lateinit var vStickModeBtn: TextView
     private lateinit var padShapeBtn: TextView
+    private lateinit var vPadShapeBtn: TextView
+    private lateinit var guideQuickBtn: TextView
     private lateinit var confirmActionBtn: TextView
     private lateinit var cancelActionBtn: TextView
     private lateinit var drawerPadToggleBtn: TextView
+    private lateinit var drawerPadLayoutBtn: TextView
     private lateinit var drawerTouchModeBtn: TextView
     private lateinit var drawerFilterBtn: TextView
     private lateinit var drawerSpeedBtn: TextView
+    private lateinit var drawerTradeAdvisorBtn: TextView
+    private lateinit var drawerGuideBtn: TextView
 
     private lateinit var gamepadMapper: GamepadMapper
 
@@ -91,6 +103,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private val forceRedraw = AtomicBoolean(true)
     private val stateBusy = AtomicBoolean(false)
     private var gameThread: Thread? = null
+    private var lastTradeAdviceText: String? = null
 
     private var gameBitmap: Bitmap? = null
     private val drawPaint = Paint()
@@ -129,8 +142,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     // Persisted UI / Remaster settings
-    @Volatile private var stickKeyboardMode = true // true = 항해/키보드, false = 마우스 커서
-    private var useDpadMode = false                // true = 십자키, false = 360° 스틱
+    @Volatile private var stickKeyboardMode = true   // true = 항해/키보드, false = 마우스 커서
+    private var useDpadMode = false                  // true = 십자키, false = 360° 스틱
+    private var useVirtualGamepadMode = false        // true = 가상패드(A/B/X/Y/L/R), false = 기능패드(DH4 기능)
+    private var tradeAdvisorEnabled = true           // Item 11: 교역소 시세/추천도시 ON/OFF
+    private var scenarioGuideEnabled = true          // Item 13: 동료 위치/이벤트 공략 ON/OFF
     private var trackpadMode = false
     private var padVisible = true
     private var crispPixelMode = true
@@ -155,6 +171,38 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var mediaPlayer: MediaPlayer? = null
     private var currentBgmTrack = -1
 
+    private val remasterPollRunnable = object : Runnable {
+        override fun run() {
+            if (running.get() && !paused.get()) {
+                val statusMsg = NativeBridge.nativeConsumeAutoSailStatus()
+                if (statusMsg.isNotEmpty()) {
+                    val display = when {
+                        statusMsg.startsWith("ok:") -> "${statusMsg.removePrefix("ok:")}(으)로 자동항해를 시작합니다!"
+                        statusMsg.startsWith("err:") -> statusMsg.removePrefix("err:")
+                        else -> statusMsg
+                    }
+                    Toast.makeText(this@MainActivity, display, Toast.LENGTH_LONG).show()
+                }
+                if (tradeAdvisorEnabled) {
+                    val formatted = RemasterDialogs.formatTradeAdvice(NativeBridge.nativeGetMarketAdviceJson())
+                    if (formatted != lastTradeAdviceText) {
+                        lastTradeAdviceText = formatted
+                        if (formatted != null) {
+                            tradeAdvisorBanner.text = formatted
+                            tradeAdvisorBanner.visibility = View.VISIBLE
+                        } else {
+                            tradeAdvisorBanner.visibility = View.GONE
+                        }
+                    }
+                } else if (tradeAdvisorBanner.visibility != View.GONE) {
+                    lastTradeAdviceText = null
+                    tradeAdvisorBanner.visibility = View.GONE
+                }
+            }
+            uiHandler.postDelayed(this, 260L)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -165,6 +213,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         stickKeyboardMode = prefs.getBoolean("stick_keyboard_mode", true)
         useDpadMode = prefs.getBoolean("use_dpad_mode", false)
+        useVirtualGamepadMode = prefs.getBoolean("use_virtual_gamepad_mode", false)
+        tradeAdvisorEnabled = prefs.getBoolean("trade_advisor_enabled", true)
+        scenarioGuideEnabled = prefs.getBoolean("scenario_guide_enabled", true)
         trackpadMode = prefs.getBoolean("trackpad_mode", false)
         padVisible = prefs.getBoolean("pad_visible", true)
         crispPixelMode = prefs.getBoolean("crisp_pixel_mode", true)
@@ -191,6 +242,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
+        buildTradeAdvisorBanner(::dp)
         buildTopLeftQuickSaveBar(::dp)
         buildLeftPad(::dp)
         buildRightPad(::dp)
@@ -215,10 +267,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         applyStickModeUi()
         applyPadShapeUi()
+        applyPadLayoutModeUi()
+        applyRemasterTogglesUi()
         applyPadVisibility()
         applyAudioVolumes()
         setContentView(rootLayout)
 
+        uiHandler.postDelayed(remasterPollRunnable, 300L)
         UpdateManager.cleanupCachedUpdates(this)
         UpdateManager.checkForUpdate(this, silent = true)
 
@@ -230,7 +285,32 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    /** Dedicated Top-Left Quick-Save / Instant-Load / Slot Manager strip (Item 3). */
+    /** Item 11: Non-touch-blocking Market Trade Price & Recommended Cities banner. */
+    private fun buildTradeAdvisorBanner(dp: (Int) -> Int) {
+        tradeAdvisorBanner = TextView(this).apply {
+            setTextColor(0xFFFFF8E0.toInt())
+            textSize = 10.5f
+            maxWidth = dp(360)
+            setLineSpacing(dp(1).toFloat(), 1.0f)
+            background = MobilePadUi.makeBg(this@MainActivity, 0xDF0B1828.toInt(), 0xDDC8A85A.toInt(), radiusDp = 7f)
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+        rootLayout.addView(
+            tradeAdvisorBanner,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                bottomMargin = dp(4)
+            }
+        )
+    }
+
+    /** Dedicated Top-Left Quick-Save / Instant-Load / Slot Manager + VirtualPad/FunctionPad switch. */
     private fun buildTopLeftQuickSaveBar(dp: (Int) -> Int) {
         quickSaveBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -244,7 +324,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             bgColor = 0xBB163044.toInt(),
             strokeColor = 0xCC70C0E8.toInt(),
             textSizeSp = 10f,
-            minWidthDp = 36,
+            minWidthDp = 34,
             minHeightDp = 28,
             padHDp = 4,
             padVDp = 3,
@@ -256,7 +336,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             bgColor = 0xBB2C2440.toInt(),
             strokeColor = 0xCCA88CE8.toInt(),
             textSizeSp = 10f,
-            minWidthDp = 36,
+            minWidthDp = 34,
             minHeightDp = 28,
             padHDp = 4,
             padVDp = 3,
@@ -268,26 +348,44 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             bgColor = 0xBB162436.toInt(),
             strokeColor = 0xBBC8A85A.toInt(),
             textSizeSp = 10f,
-            minWidthDp = 34,
+            minWidthDp = 32,
             minHeightDp = 28,
             padHDp = 4,
             padVDp = 3,
             onClick = { showSaveStateDialog() }
         )
+        padLayoutSwitchBtn = MobilePadUi.makePadButton(
+            this,
+            label = if (useVirtualGamepadMode) "가상패드" else "기능패드",
+            bgColor = 0xBB1B3444.toInt(),
+            strokeColor = 0xCC68D8C8.toInt(),
+            textSizeSp = 9.5f,
+            minWidthDp = 46,
+            minHeightDp = 28,
+            padHDp = 4,
+            padVDp = 3,
+            onClick = { setVirtualGamepadMode(!useVirtualGamepadMode) }
+        )
 
         quickSaveBar.addView(
             quickSaveBtn,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = dp(4)
+                rightMargin = dp(3)
             }
         )
         quickSaveBar.addView(
             quickLoadBtn,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = dp(4)
+                rightMargin = dp(3)
             }
         )
-        quickSaveBar.addView(slotsBtn)
+        quickSaveBar.addView(
+            slotsBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = dp(3)
+            }
+        )
+        quickSaveBar.addView(padLayoutSwitchBtn)
 
         rootLayout.addView(
             quickSaveBar,
@@ -299,24 +397,53 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
-    /** Balanced Left Letterbox Pad: Top-bar shortcuts, Mode/D-Pad toggles, L1 Sail, Stick/D-Pad. */
+    /** Helper to route an on-screen virtual gamepad button through GamepadMapper (supports custom binds & combos!). */
+    private fun makeVirtualGamepadBtn(
+        label: String,
+        keyCode: Int,
+        bgColor: Int = 0xBB1D2B3E.toInt(),
+        pressedColor: Int = 0xDD40A8D8.toInt(),
+        strokeColor: Int = 0xCC8CC0E4.toInt(),
+        minWidthDp: Int = 46,
+        minHeightDp: Int = 36,
+        textSizeSp: Float = 11.5f
+    ): TextView = MobilePadUi.makePadButton(
+        this,
+        label = label,
+        bgColor = bgColor,
+        pressedColor = pressedColor,
+        strokeColor = strokeColor,
+        textSizeSp = textSizeSp,
+        minWidthDp = minWidthDp,
+        minHeightDp = minHeightDp,
+        padHDp = 4,
+        padVDp = 3,
+        onPressChange = { down ->
+            gamepadMapper.onButtonEvent(keyCode, down, false, ::dispatchGamepadAction)
+        }
+    )
+
+    /** Balanced Left Letterbox Pad: swappable FunctionPad / VirtualPad rows + enlarged 132dp 360° Stick / D-Pad. */
     private fun buildLeftPad(dp: (Int) -> Int) {
+        val padWidthDp = 132
+        val halfBtnDp = 64
+
         leftPadContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
-            setPadding(dp(6), dp(4), dp(4), dp(8))
+            setPadding(dp(5), dp(4), dp(4), dp(6))
         }
 
-        fun addLeftPair(a: TextView, b: TextView, gapDp: Int = 4) {
+        fun addPairTo(parent: LinearLayout, a: TextView, b: TextView, gapDp: Int = 3) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
             }
-            row.addView(a, LinearLayout.LayoutParams(dp(53), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            row.addView(a, LinearLayout.LayoutParams(dp(halfBtnDp), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = dp(4)
             })
-            row.addView(b, LinearLayout.LayoutParams(dp(53), LinearLayout.LayoutParams.WRAP_CONTENT))
-            leftPadContainer.addView(
+            row.addView(b, LinearLayout.LayoutParams(dp(halfBtnDp), LinearLayout.LayoutParams.WRAP_CONTENT))
+            parent.addView(
                 row,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(gapDp)
@@ -324,30 +451,63 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         }
 
+        // --- Function Pad Section (DH4 specialized shortcuts) ---
+        leftFuncSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
         fun makeMenuBtn(label: String, vk: Int): TextView = MobilePadUi.makePadButton(
             this,
             label = label,
             textSizeSp = 10f,
-            minWidthDp = 53,
-            minHeightDp = 28,
+            minWidthDp = halfBtnDp,
+            minHeightDp = 26,
             padHDp = 3,
-            padVDp = 3,
+            padVDp = 2,
             onClick = { NativeBridge.nativeSwitchMenu(vk) }
         )
 
-        // Row 1 & 2: Main DH4 menus distributed to Left margin (Item 6 + Item 12 seamless switch)
-        addLeftPair(makeMenuBtn("항로도", VK_F1), makeMenuBtn("갑판", VK_F2), gapDp = 4)
-        addLeftPair(makeMenuBtn("정보", VK_F3), makeMenuBtn("선원", VK_F4), gapDp = 4)
+        // Row 1 & 2: Main DH4 menus (Item 6 + Item 12 seamless switch)
+        addPairTo(leftFuncSection, makeMenuBtn("항로도", VK_F1), makeMenuBtn("갑판", VK_F2), gapDp = 3)
+        addPairTo(leftFuncSection, makeMenuBtn("정보", VK_F3), makeMenuBtn("선원", VK_F4), gapDp = 3)
 
-        // Row 3: Stick Mode (항해↔마우스) & Pad Shape (십자↔360°) toggles (Item 7)
+        // Row 3: Port Quick-Actions (Item 9) & Auto-Sail City Picker (Item 10)
+        val portQuickBtn = MobilePadUi.makePadButton(
+            this,
+            label = "항구편의",
+            bgColor = 0xAA2A263C.toInt(),
+            strokeColor = 0xCCBCA0F0.toInt(),
+            textSizeSp = 9.5f,
+            minWidthDp = halfBtnDp,
+            minHeightDp = 26,
+            padHDp = 2,
+            padVDp = 2,
+            onClick = { openPortQuickActions() }
+        )
+        val autoSailBtn = MobilePadUi.makePadButton(
+            this,
+            label = "자동항해",
+            bgColor = 0xAA163448.toInt(),
+            strokeColor = 0xCC68CCF0.toInt(),
+            textSizeSp = 9.5f,
+            minWidthDp = halfBtnDp,
+            minHeightDp = 26,
+            padHDp = 2,
+            padVDp = 2,
+            onClick = { openAutoSailPicker() }
+        )
+        addPairTo(leftFuncSection, portQuickBtn, autoSailBtn, gapDp = 3)
+
+        // Row 4: Stick Mode (항해↔마우스) & Pad Shape (십자↔360°)
         stickModeBtn = MobilePadUi.makePadButton(
             this,
             label = "항해/키",
             textSizeSp = 10f,
-            minWidthDp = 53,
-            minHeightDp = 28,
+            minWidthDp = halfBtnDp,
+            minHeightDp = 26,
             padHDp = 3,
-            padVDp = 3,
+            padVDp = 2,
             onClick = { setStickKeyboardMode(!stickKeyboardMode) }
         )
         padShapeBtn = MobilePadUi.makePadButton(
@@ -356,15 +516,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             bgColor = 0xAA1F2B40.toInt(),
             strokeColor = 0xBB90B8E0.toInt(),
             textSizeSp = 10f,
-            minWidthDp = 53,
-            minHeightDp = 28,
+            minWidthDp = halfBtnDp,
+            minHeightDp = 26,
             padHDp = 3,
-            padVDp = 3,
+            padVDp = 2,
             onClick = { setUseDpadMode(!useDpadMode) }
         )
-        addLeftPair(stickModeBtn, padShapeBtn, gapDp = 4)
+        addPairTo(leftFuncSection, stickModeBtn, padShapeBtn, gapDp = 3)
 
-        // Row 4: Full-width L1 Sail CCW button (dual keyboard + green-oval hold, Item 1)
+        // Row 5: Full-width L1 Sail CCW button
         val sailLeftBtn = MobilePadUi.makePadButton(
             this,
             label = "L1 돛 ◀",
@@ -372,20 +532,69 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             pressedColor = 0xDD38B89A.toInt(),
             strokeColor = 0xCC58D8BE.toInt(),
             textSizeSp = 10.5f,
-            minWidthDp = 110,
-            minHeightDp = 30,
+            minWidthDp = padWidthDp,
+            minHeightDp = 28,
             padHDp = 6,
-            padVDp = 3,
+            padVDp = 2,
             onPressChange = { down -> NativeBridge.nativeSailRotate(-1, down) }
         )
-        leftPadContainer.addView(
+        leftFuncSection.addView(
             sailLeftBtn,
-            LinearLayout.LayoutParams(dp(110), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
+            LinearLayout.LayoutParams(dp(padWidthDp), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
             }
         )
+        leftPadContainer.addView(leftFuncSection)
 
-        // Bottom: Swappable 360° Virtual Stick / 8-way Virtual D-Pad
+        // --- Virtual Gamepad Section (L2 / L1 / SELECT + Stick & Shape toggles) ---
+        leftVirtualSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+        }
+        addPairTo(
+            leftVirtualSection,
+            makeVirtualGamepadBtn("L2", KeyEvent.KEYCODE_BUTTON_L2, minWidthDp = halfBtnDp, minHeightDp = 32, textSizeSp = 11f),
+            makeVirtualGamepadBtn("L1", KeyEvent.KEYCODE_BUTTON_L1, bgColor = 0xBB163834.toInt(), strokeColor = 0xCC58D8BE.toInt(), minWidthDp = halfBtnDp, minHeightDp = 32, textSizeSp = 11f),
+            gapDp = 4
+        )
+        vPadShapeBtn = MobilePadUi.makePadButton(
+            this,
+            label = if (useDpadMode) "십자키" else "360°",
+            bgColor = 0xAA1F2B40.toInt(),
+            strokeColor = 0xBB90B8E0.toInt(),
+            textSizeSp = 10f,
+            minWidthDp = halfBtnDp,
+            minHeightDp = 28,
+            padHDp = 3,
+            padVDp = 2,
+            onClick = { setUseDpadMode(!useDpadMode) }
+        )
+        addPairTo(
+            leftVirtualSection,
+            makeVirtualGamepadBtn("SELECT", KeyEvent.KEYCODE_BUTTON_SELECT, minWidthDp = halfBtnDp, minHeightDp = 28, textSizeSp = 9.5f),
+            vPadShapeBtn,
+            gapDp = 4
+        )
+        vStickModeBtn = MobilePadUi.makePadButton(
+            this,
+            label = "항해/키",
+            textSizeSp = 10f,
+            minWidthDp = padWidthDp,
+            minHeightDp = 26,
+            padHDp = 4,
+            padVDp = 2,
+            onClick = { setStickKeyboardMode(!stickKeyboardMode) }
+        )
+        leftVirtualSection.addView(
+            vStickModeBtn,
+            LinearLayout.LayoutParams(dp(padWidthDp), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
+            }
+        )
+        leftPadContainer.addView(leftVirtualSection)
+
+        // Bottom: Enlarged 132dp Swappable 360° Virtual Stick / 8-way Virtual D-Pad
         val padHost = FrameLayout(this)
         val onAxis: (Float, Float) -> Unit = { ax, ay ->
             vStickX = ax
@@ -396,10 +605,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         virtualStick = VirtualStickView(this, onAxis).apply { keyboardMode = stickKeyboardMode }
         virtualDpad = VirtualDpadView(this, onAxis).apply { keyboardMode = stickKeyboardMode }
-        padHost.addView(virtualStick, FrameLayout.LayoutParams(dp(110), dp(110)))
-        padHost.addView(virtualDpad, FrameLayout.LayoutParams(dp(110), dp(110)))
+        padHost.addView(virtualStick, FrameLayout.LayoutParams(dp(padWidthDp), dp(padWidthDp)))
+        padHost.addView(virtualDpad, FrameLayout.LayoutParams(dp(padWidthDp), dp(padWidthDp)))
 
-        leftPadContainer.addView(padHost, LinearLayout.LayoutParams(dp(110), dp(110)))
+        leftPadContainer.addView(padHost, LinearLayout.LayoutParams(dp(padWidthDp), dp(padWidthDp)))
 
         rootLayout.addView(
             leftPadContainer,
@@ -411,24 +620,30 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
-    /** Balanced Right Letterbox Pad: R1 Sail CW + 기능, all 4 Ocean actions, Cancel & Confirm. */
+    /** Balanced Right Letterbox Pad: swappable FunctionPad (DH4 actions) / VirtualPad (R1/R2/START + Y/X/B/A diamond). */
     private fun buildRightPad(dp: (Int) -> Int) {
         rightPadContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END or Gravity.BOTTOM
-            setPadding(dp(4), dp(4), dp(6), dp(8))
+            setPadding(dp(4), dp(4), dp(6), dp(6))
         }
 
-        fun addRightPair(leftBtn: TextView, rightBtn: TextView, gapDp: Int = 4) {
+        // --- Function Pad Section ---
+        rightFuncSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+        }
+
+        fun addRightPair(leftBtn: TextView, rightBtn: TextView, gapDp: Int = 3) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.END
             }
-            row.addView(leftBtn, LinearLayout.LayoutParams(dp(51), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            row.addView(leftBtn, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = dp(4)
             })
-            row.addView(rightBtn, LinearLayout.LayoutParams(dp(51), LinearLayout.LayoutParams.WRAP_CONTENT))
-            rightPadContainer.addView(
+            row.addView(rightBtn, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.WRAP_CONTENT))
+            rightFuncSection.addView(
                 row,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(gapDp)
@@ -443,14 +658,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 bgColor = bg,
                 strokeColor = stroke,
                 textSizeSp = 10f,
-                minWidthDp = 51,
-                minHeightDp = 30,
+                minWidthDp = 54,
+                minHeightDp = 28,
                 padHDp = 3,
-                padVDp = 3,
+                padVDp = 2,
                 onClick = { clickGuestPoint(gx, gy) }
             )
 
-        // Row 1: R1 Sail CW (Item 1) | 기능 F5 (Item 12 seamless switch; Tab removed per Item 5)
+        // Row 1: R1 Sail CW | 기능 F5
         val sailRightBtn = MobilePadUi.makePadButton(
             this,
             label = "R1 돛 ▶",
@@ -458,37 +673,64 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             pressedColor = 0xDD38B89A.toInt(),
             strokeColor = 0xCC58D8BE.toInt(),
             textSizeSp = 10f,
-            minWidthDp = 51,
-            minHeightDp = 30,
+            minWidthDp = 54,
+            minHeightDp = 28,
             padHDp = 3,
-            padVDp = 3,
+            padVDp = 2,
             onPressChange = { down -> NativeBridge.nativeSailRotate(+1, down) }
         )
         val systemMenuBtn = MobilePadUi.makePadButton(
             this,
             label = "기능",
             textSizeSp = 10f,
-            minWidthDp = 51,
-            minHeightDp = 30,
+            minWidthDp = 54,
+            minHeightDp = 28,
             padHDp = 3,
-            padVDp = 3,
+            padVDp = 2,
             onClick = { NativeBridge.nativeSwitchMenu(VK_F5) }
         )
-        addRightPair(sailRightBtn, systemMenuBtn, gapDp = 5)
+        addRightPair(sailRightBtn, systemMenuBtn, gapDp = 4)
 
-        // Row 2 & 3: Complete 4 Ocean Bottom-Right Actions (Item 4: 전투 / 탐색 / 정박 / 돛 전개)
+        // Row 2 & 3: Complete 4 Ocean Bottom-Right Actions (전투 / 탐색 / 정박 / 돛전개)
         addRightPair(
             makeOceanIconBtn("전투", 516, 444, bg = 0xAA3D1C24.toInt(), stroke = 0xCCD87878.toInt()),
             makeOceanIconBtn("탐색", 548, 444),
-            gapDp = 4
+            gapDp = 3
         )
         addRightPair(
             makeOceanIconBtn("정박", 580, 444),
             makeOceanIconBtn("돛전개", 612, 444, bg = 0xAA18343A.toInt(), stroke = 0xBB68D0D8.toInt()),
-            gapDp = 7
+            gapDp = 4
         )
 
-        // Primary Cancel / Confirm buttons (adapt to 항해/키 vs 마우스 mode)
+        // Row 4: Scenario Companion/Event Guide (Item 13, ON/OFF controlled) | 자동출항 (Item 10)
+        guideQuickBtn = MobilePadUi.makePadButton(
+            this,
+            label = "동료/공략",
+            bgColor = 0xAA332914.toInt(),
+            strokeColor = 0xCCE6C86E.toInt(),
+            textSizeSp = 9.5f,
+            minWidthDp = 54,
+            minHeightDp = 28,
+            padHDp = 2,
+            padVDp = 2,
+            onClick = { openScenarioGuide() }
+        )
+        val autoDepartBtn = MobilePadUi.makePadButton(
+            this,
+            label = "자동출항",
+            bgColor = 0xAA183440.toInt(),
+            strokeColor = 0xBB70D0E8.toInt(),
+            textSizeSp = 9.5f,
+            minWidthDp = 54,
+            minHeightDp = 28,
+            padHDp = 2,
+            padVDp = 2,
+            onClick = { NativeBridge.nativePortQuickAction(3) }
+        )
+        addRightPair(guideQuickBtn, autoDepartBtn, gapDp = 6)
+
+        // Primary Cancel / Confirm buttons
         cancelActionBtn = MobilePadUi.makePadButton(
             this,
             label = "취소 (ESC)",
@@ -496,16 +738,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             pressedColor = 0xDDD04A4A.toInt(),
             strokeColor = 0xCCE08070.toInt(),
             textSizeSp = 11.5f,
-            minWidthDp = 106,
-            minHeightDp = 40,
+            minWidthDp = 112,
+            minHeightDp = 38,
             padHDp = 6,
             padVDp = 4,
             onPressChange = { down -> dispatchConfirmCancel(isConfirm = false, down = down) }
         )
-        rightPadContainer.addView(
+        rightFuncSection.addView(
             cancelActionBtn,
-            LinearLayout.LayoutParams(dp(106), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
+            LinearLayout.LayoutParams(dp(112), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
             }
         )
 
@@ -516,16 +758,93 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             pressedColor = 0xDDD8A838.toInt(),
             strokeColor = 0xFFE6C86E.toInt(),
             textSizeSp = 12f,
-            minWidthDp = 106,
-            minHeightDp = 48,
+            minWidthDp = 112,
+            minHeightDp = 46,
             padHDp = 6,
             padVDp = 5,
             onPressChange = { down -> dispatchConfirmCancel(isConfirm = true, down = down) }
         )
-        rightPadContainer.addView(
+        rightFuncSection.addView(
             confirmActionBtn,
-            LinearLayout.LayoutParams(dp(106), LinearLayout.LayoutParams.WRAP_CONTENT)
+            LinearLayout.LayoutParams(dp(112), LinearLayout.LayoutParams.WRAP_CONTENT)
         )
+        rightPadContainer.addView(rightFuncSection)
+
+        // --- Virtual Gamepad Section (R1 / R2 / START + Classic Y / X / B / A diamond) ---
+        rightVirtualSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+        }
+
+        val shoulderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        shoulderRow.addView(
+            makeVirtualGamepadBtn("R1", KeyEvent.KEYCODE_BUTTON_R1, bgColor = 0xBB163834.toInt(), strokeColor = 0xCC58D8BE.toInt(), minWidthDp = 58, minHeightDp = 32, textSizeSp = 11f),
+            LinearLayout.LayoutParams(dp(58), LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(4) }
+        )
+        shoulderRow.addView(
+            makeVirtualGamepadBtn("R2", KeyEvent.KEYCODE_BUTTON_R2, minWidthDp = 58, minHeightDp = 32, textSizeSp = 11f),
+            LinearLayout.LayoutParams(dp(58), LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        rightVirtualSection.addView(
+            shoulderRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
+            }
+        )
+
+        val startBtn = makeVirtualGamepadBtn("START", KeyEvent.KEYCODE_BUTTON_START, minWidthDp = 82, minHeightDp = 28, textSizeSp = 10f)
+        rightVirtualSection.addView(
+            startBtn,
+            LinearLayout.LayoutParams(dp(82), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        )
+
+        // Classic console diamond: Y (top), X (left) & B (right), A (bottom)
+        val btnY = makeVirtualGamepadBtn(
+            "Y", KeyEvent.KEYCODE_BUTTON_Y,
+            bgColor = 0xBB3A3114.toInt(), pressedColor = 0xDDE8C448.toInt(), strokeColor = 0xFFE8C860.toInt(),
+            minWidthDp = 46, minHeightDp = 44, textSizeSp = 14f
+        )
+        val btnX = makeVirtualGamepadBtn(
+            "X", KeyEvent.KEYCODE_BUTTON_X,
+            bgColor = 0xBB162C4A.toInt(), pressedColor = 0xDD4898E8.toInt(), strokeColor = 0xFF70B8F0.toInt(),
+            minWidthDp = 46, minHeightDp = 44, textSizeSp = 14f
+        )
+        val btnB = makeVirtualGamepadBtn(
+            "B", KeyEvent.KEYCODE_BUTTON_B,
+            bgColor = 0xBB441A22.toInt(), pressedColor = 0xDDE05058.toInt(), strokeColor = 0xFFE88088.toInt(),
+            minWidthDp = 46, minHeightDp = 44, textSizeSp = 14f
+        )
+        val btnA = makeVirtualGamepadBtn(
+            "A", KeyEvent.KEYCODE_BUTTON_A,
+            bgColor = 0xBB183C28.toInt(), pressedColor = 0xDD40C878.toInt(), strokeColor = 0xFF6CE098.toInt(),
+            minWidthDp = 46, minHeightDp = 44, textSizeSp = 14f
+        )
+
+        rightVirtualSection.addView(
+            btnY,
+            LinearLayout.LayoutParams(dp(46), dp(44)).apply { bottomMargin = dp(2) }
+        )
+        val midRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        midRow.addView(btnX, LinearLayout.LayoutParams(dp(46), dp(44)).apply { rightMargin = dp(30) })
+        midRow.addView(btnB, LinearLayout.LayoutParams(dp(46), dp(44)))
+        rightVirtualSection.addView(
+            midRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(2)
+            }
+        )
+        rightVirtualSection.addView(btnA, LinearLayout.LayoutParams(dp(46), dp(44)))
+
+        rightPadContainer.addView(rightVirtualSection)
 
         rootLayout.addView(
             rightPadContainer,
@@ -538,9 +857,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     /**
-     * Ultra-compact vertical side-dropdown strictly inside the right pillarbox (~108dp wide),
+     * Ultra-compact vertical side-dropdown strictly inside the right pillarbox (~112dp wide),
      * so opening the menu NEVER obstructs the 4:3 game screen (Item 2).
-     * Speed multiplier lives exclusively here.
      */
     private fun buildCompactTopRightDrawer(dp: (Int) -> Int) {
         val wrapper = LinearLayout(this).apply {
@@ -574,11 +892,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             this,
             label = label,
             bgColor = 0xCC16283C.toInt(),
-            textSizeSp = 10f,
-            minWidthDp = 48,
-            minHeightDp = 28,
+            textSizeSp = 9.5f,
+            minWidthDp = 50,
+            minHeightDp = 26,
             padHDp = 3,
-            padVDp = 3,
+            padVDp = 2,
             onClick = onClick
         )
 
@@ -587,14 +905,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.END
             }
-            row.addView(a, LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            row.addView(a, LinearLayout.LayoutParams(dp(51), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = dp(4)
             })
-            row.addView(b, LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT))
+            row.addView(b, LinearLayout.LayoutParams(dp(51), LinearLayout.LayoutParams.WRAP_CONTENT))
             drawerDropdown.addView(
                 row,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    if (!last) bottomMargin = dp(4)
+                    if (!last) bottomMargin = dp(3)
                 }
             )
         }
@@ -603,6 +921,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         drawerSpeedBtn = makeItem("배속${speedMult}x") { cycleSpeed() }
         drawerTouchModeBtn = makeItem(if (trackpadMode) "커서터치" else "직접터치") { setTouchMode(!trackpadMode) }
         drawerFilterBtn = makeItem(if (crispPixelMode) "픽셀" else "부드럽") { setCrispPixelMode(!crispPixelMode) }
+        drawerTradeAdvisorBtn = makeItem(if (tradeAdvisorEnabled) "시세ON" else "시세OFF") {
+            setTradeAdvisorEnabled(!tradeAdvisorEnabled)
+        }
+        drawerGuideBtn = makeItem(if (scenarioGuideEnabled) "공략ON" else "공략OFF") {
+            setScenarioGuideEnabled(!scenarioGuideEnabled)
+        }
+        drawerPadLayoutBtn = makeItem(if (useVirtualGamepadMode) "가상패드" else "기능패드") {
+            setVirtualGamepadMode(!useVirtualGamepadMode)
+        }
 
         val keyMapBtn = makeItem("키매핑") {
             setDrawerExpanded(false)
@@ -612,6 +939,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val audioBtn = makeItem("음량") {
             setDrawerExpanded(false)
             showAudioDialog()
+        }
+        val notesBtn = makeItem("패치노트") {
+            setDrawerExpanded(false)
+            releaseAllInputs()
+            ReleaseNotes.showDialog(this) { hideSystemUi() }
         }
         val updateBtn = makeItem("업데이트") {
             setDrawerExpanded(false)
@@ -624,8 +956,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         addMenuRow(drawerPadToggleBtn, drawerSpeedBtn)
         addMenuRow(drawerTouchModeBtn, drawerFilterBtn)
+        addMenuRow(drawerTradeAdvisorBtn, drawerGuideBtn)
         addMenuRow(keyMapBtn, audioBtn)
-        addMenuRow(updateBtn, folderBtn, last = true)
+        addMenuRow(notesBtn, updateBtn)
+        addMenuRow(drawerPadLayoutBtn, folderBtn, last = true)
 
         wrapper.addView(
             drawerDropdown,
@@ -644,12 +978,84 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
+    private fun openPortQuickActions() {
+        setDrawerExpanded(false)
+        releaseAllInputs()
+        RemasterDialogs.showPortQuickActionsDialog(this) { hideSystemUi() }
+    }
+
+    private fun openAutoSailPicker() {
+        setDrawerExpanded(false)
+        releaseAllInputs()
+        RemasterDialogs.showAutoSailDialog(this) { hideSystemUi() }
+    }
+
+    private fun openScenarioGuide() {
+        setDrawerExpanded(false)
+        releaseAllInputs()
+        RemasterDialogs.showScenarioGuideDialog(this) { hideSystemUi() }
+    }
+
     private fun toggleDrawer() = setDrawerExpanded(!drawerExpanded)
 
     private fun setDrawerExpanded(expanded: Boolean) {
         drawerExpanded = expanded
         drawerDropdown.visibility = if (expanded) View.VISIBLE else View.GONE
         drawerToggleBtn.text = if (expanded) "✕ 닫기" else "⚙ 메뉴"
+    }
+
+    private fun setVirtualGamepadMode(virtualMode: Boolean) {
+        releaseAllInputs()
+        useVirtualGamepadMode = virtualMode
+        applyPadLayoutModeUi()
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("use_virtual_gamepad_mode", virtualMode).apply()
+        Toast.makeText(
+            this,
+            if (virtualMode) "가상패드 모드 (A/B/X/Y · L/R · 키매핑 연동)" else "기능패드 모드 (대항해시대4 전용 기능)",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun applyPadLayoutModeUi() {
+        leftFuncSection.visibility = if (useVirtualGamepadMode) View.GONE else View.VISIBLE
+        rightFuncSection.visibility = if (useVirtualGamepadMode) View.GONE else View.VISIBLE
+        leftVirtualSection.visibility = if (useVirtualGamepadMode) View.VISIBLE else View.GONE
+        rightVirtualSection.visibility = if (useVirtualGamepadMode) View.VISIBLE else View.GONE
+        val label = if (useVirtualGamepadMode) "가상패드" else "기능패드"
+        padLayoutSwitchBtn.text = label
+        drawerPadLayoutBtn.text = label
+        padLayoutSwitchBtn.background = MobilePadUi.makeBg(
+            this,
+            if (useVirtualGamepadMode) 0xCC243850.toInt() else 0xBB163638.toInt(),
+            if (useVirtualGamepadMode) 0xEE7CC8F8.toInt() else 0xCC68D8C8.toInt()
+        )
+    }
+
+    private fun setTradeAdvisorEnabled(enabled: Boolean) {
+        tradeAdvisorEnabled = enabled
+        if (!enabled) {
+            lastTradeAdviceText = null
+            tradeAdvisorBanner.visibility = View.GONE
+        }
+        applyRemasterTogglesUi()
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("trade_advisor_enabled", enabled).apply()
+        Toast.makeText(this, "교역소 시세/추천도시 안내: ${if (enabled) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun setScenarioGuideEnabled(enabled: Boolean) {
+        scenarioGuideEnabled = enabled
+        applyRemasterTogglesUi()
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("scenario_guide_enabled", enabled).apply()
+        Toast.makeText(this, "동료 위치/이벤트 공략: ${if (enabled) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun applyRemasterTogglesUi() {
+        drawerTradeAdvisorBtn.text = if (tradeAdvisorEnabled) "시세ON" else "시세OFF"
+        drawerGuideBtn.text = if (scenarioGuideEnabled) "공략ON" else "공략OFF"
+        guideQuickBtn.visibility = if (scenarioGuideEnabled) View.VISIBLE else View.INVISIBLE
     }
 
     private fun setStickKeyboardMode(enabled: Boolean) {
@@ -665,14 +1071,24 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun applyStickModeUi() {
+        val label = if (stickKeyboardMode) "항해/키" else "마우스"
+        val bg = MobilePadUi.makeBg(
+            this,
+            if (stickKeyboardMode) 0xCC15423E.toInt() else 0xCC243048.toInt(),
+            if (stickKeyboardMode) 0xEE58E0C8.toInt() else 0xEEC8A85A.toInt()
+        )
+        stickModeBtn.text = label
+        stickModeBtn.background = bg
+        vStickModeBtn.text = if (stickKeyboardMode) "스틱: 항해/키" else "스틱: 마우스"
+        vStickModeBtn.background = MobilePadUi.makeBg(
+            this,
+            if (stickKeyboardMode) 0xCC15423E.toInt() else 0xCC243048.toInt(),
+            if (stickKeyboardMode) 0xEE58E0C8.toInt() else 0xEEC8A85A.toInt()
+        )
         if (stickKeyboardMode) {
-            stickModeBtn.text = "항해/키"
-            stickModeBtn.background = MobilePadUi.makeBg(this, 0xCC15423E.toInt(), 0xEE58E0C8.toInt())
             confirmActionBtn.text = "확인 (Enter)"
             cancelActionBtn.text = "취소 (ESC)"
         } else {
-            stickModeBtn.text = "마우스"
-            stickModeBtn.background = MobilePadUi.makeBg(this, 0xCC243048.toInt(), 0xEEC8A85A.toInt())
             confirmActionBtn.text = "확인 (좌)"
             cancelActionBtn.text = "취소 (우)"
         }
@@ -691,7 +1107,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun applyPadShapeUi() {
         virtualStick.visibility = if (useDpadMode) View.GONE else View.VISIBLE
         virtualDpad.visibility = if (useDpadMode) View.VISIBLE else View.GONE
-        padShapeBtn.text = if (useDpadMode) "십자키" else "360°"
+        val label = if (useDpadMode) "십자키" else "360°"
+        padShapeBtn.text = label
+        vPadShapeBtn.text = label
     }
 
     private fun setTouchMode(useTrackpad: Boolean) {
@@ -1561,6 +1979,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        uiHandler.removeCallbacks(remasterPollRunnable)
         releaseAllInputs()
         stopGameLoop()
         gameBitmap?.recycle()

@@ -254,6 +254,14 @@ public:
     bool loadFontFile(const std::string& path) { return font_renderer.loadFromFile(path); }
     bool loadFontMemory(const uint8_t* data, size_t len) { return font_renderer.loadFromMemory(data, len); }
 
+    // Remaster live Market Trade tooltip good tracker (-1 if none)
+    int market_hovered_good_id = -1;
+    uint64_t market_hovered_frame = 0;
+    uint32_t market_line_hdc = 0;
+    int market_line_y = -1;
+    int market_line_last_x = -1;
+    std::string market_line_cp949;
+
     // DirectDraw
     uint32_t dd_vtable_1 = 0;
     uint32_t dd_vtable_2 = 0;

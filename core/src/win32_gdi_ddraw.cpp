@@ -2135,6 +2135,37 @@ void Win32Env::registerGdiDdrawApis() {
         uint32_t fg_argb = 0xFF000000u | ((cr & 0xFF) << 16) | (cr & 0xFF00) | ((cr >> 16) & 0xFF);
         uint32_t fg_px = argbToPixel(s, fg_argb);
 
+        // Remaster Item 11: detect currently hovered/selected trade good in MarketTrade tooltip
+        // DH4PK draws Korean strings 1 character per TextOutA call, so accumulate chars on the same (hdc, y).
+        if ((cr & 0x00FFFFFFu) == 0u && str_len >= 1 && str_len <= 24) {
+            uint32_t top_win = mem.read32(0x0059DF88u + 0x10u);
+            if (top_win && mem.isValidRange(top_win, 4) && mem.read32(top_win) == 0x0054E258u) {
+                if (hdc != market_line_hdc || start_y != market_line_y ||
+                    start_x < market_line_last_x || start_x > market_line_last_x + 28 ||
+                    market_line_cp949.size() > 28) {
+                    market_line_cp949.clear();
+                    market_line_hdc = hdc;
+                    market_line_y = start_y;
+                }
+                market_line_last_x = start_x;
+                market_line_cp949.append(reinterpret_cast<const char*>(raw_str), static_cast<size_t>(str_len));
+                const size_t cur_len = market_line_cp949.size();
+                if (cur_len >= 2) {
+                    for (int gid = 0; gid < 106; ++gid) {
+                        uint32_t nptr = mem.read32(0x005B225Cu + static_cast<uint32_t>(gid) * 0x10u + 4u);
+                        if (!nptr || !mem.isValidRange(nptr, static_cast<uint32_t>(cur_len + 1))) continue;
+                        const uint8_t* gp = mem.ptr(nptr, static_cast<uint32_t>(cur_len + 1));
+                        if (gp && gp[cur_len] == 0 &&
+                            std::memcmp(gp, market_line_cp949.data(), cur_len) == 0) {
+                            market_hovered_good_id = gid;
+                            market_hovered_frame = frame_counter_;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         auto cps = decodeCp949(raw_str, static_cast<size_t>(str_len));
         int ascent = font_renderer.getAscent(font_h);
         int pen_x = start_x;
