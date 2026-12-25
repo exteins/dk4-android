@@ -49,25 +49,29 @@ public:
     bool isInMarketTrade() const;
     int currentPortId() const;
 
-    // v0.6.0 Remaster live RAM readers (JSON UTF-8)
+    // v0.6.0 / v0.9.0 Remaster live RAM readers (JSON UTF-8)
     std::string getMarketAdviceJson() const;
     std::string getConnectedCitiesJson() const;
     std::string getScenarioGuideJson() const;
+    std::string getWorldDashboardJson() const;
     std::string getGameStatusJson() const;
 
-    // v0.6.0 / v0.7.0 Harbor auto-depart, instant port quick-actions, auto-sail, auto-sail-trim & modals
-    // action: 0=선원모집, 1=상업투자, 2=군사투자, 3=자동출항
+    // v0.6.0 / v0.7.0 / v0.9.0 Port quick-actions, auto-sail, auto-sail-trim & modals
+    // action: 0=선원모집, 1=상업투자, 2=군사투자, 3=자동출항, 4=여관휴식, 5=조선소수리
     void queuePortQuickAction(int action);
     void queueAutoSail(int target_city_id);
     bool isRemasterMacroActive() const { return !macro_steps_.empty() && macro_idx_ < macro_steps_.size(); }
     void clearAutoSailState();
     std::string consumeAutoSailStatus();
 
-    // v0.7.0 Auto-sail trim (자동 돛 조정) & contextual modal actions
+    // v0.7.0 / v0.9.0 Auto-sail trim (자동 돛 조정), Battle detection & contextual modal actions
     void setAutoSailTrim(bool enabled) { auto_sail_trim_ = enabled; }
     bool isAutoSailTrimEnabled() const { return auto_sail_trim_; }
     bool isInInvestDialog() const;
-    // modalAction: 1=CONFIRM, 2=MAX_INVEST_20, 3=MARKET_RESET, 4=AUTOSAIL_ENTER_PORT, 5=AUTOSAIL_TO_OCEAN
+    const char* battleKind() const;
+    bool isInBattle() const;
+    // modalAction: 1=CONFIRM, 2=MAX_INVEST_20, 3=MARKET_RESET, 4=AUTOSAIL_ENTER_PORT,
+    //              5=AUTOSAIL_TO_OCEAN, 6=MARKET_SELL_ALL, 7=MARKET_BUY_MAX
     bool triggerModalAction(int action);
 
     StepStats stats() const;
@@ -99,13 +103,23 @@ private:
     int pending_autosail_to_ = -1;
     std::string autosail_status_;
 
-    // Instant direct building-action EIP hook state (-1=off, 0=tavern, 1=market, 2=palace)
+    // Instant direct building-action EIP hook state (-1=off, 0=tavern, 1=market, 2=palace, 3=inn, 4=shipyard)
     int quick_bldg_ = -1;
     int quick_bldg_phase_ = 0; // 1=select target action, 2=auto-exit building on return
     bool quick_skip_greeting_ = false;
 
     // Auto-sail trim (자동 돛 조정)
     bool auto_sail_trim_ = false;
+
+    // Live Ocean Status Widget observer state (0x004A4D4F)
+    int live_food_ = -1;
+    int live_water_ = -1;
+    int live_crew_ = -1;
+    int live_fatigue_ = 0;
+    uint64_t live_ocean_status_frame_ = 0;
+
+    // Last hovered MarketTrade specialty slot (0..4) for 1-tap Buy Max
+    mutable int last_market_slot_ = 0;
 
     // Automated Port / Auto-Sail macro runner
     std::vector<MacroStep> macro_steps_;

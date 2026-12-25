@@ -572,6 +572,13 @@ Java_com_exteins_dk4_NativeBridge_nativeGetScenarioGuideJson(JNIEnv* env, jobjec
     return env->NewStringUTF(s.c_str());
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeGetWorldDashboardJson(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    std::string s = g_runner ? g_runner->getWorldDashboardJson() : "{}";
+    return env->NewStringUTF(s.c_str());
+}
+
 JNIEXPORT void JNICALL
 Java_com_exteins_dk4_NativeBridge_nativePortQuickAction(JNIEnv*, jobject, jint action) {
     std::lock_guard<std::mutex> lk(g_mutex);

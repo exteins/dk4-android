@@ -20,10 +20,20 @@ object HotPatchManager {
      * incompatibly with older APKs. Minor releases keeping the same NATIVE_ABI_VERSION
      * can be applied directly via lightweight hot-patch ZIPs without reinstalling the APK.
      */
-    const val NATIVE_ABI_VERSION = 1
+    const val NATIVE_ABI_VERSION = 2
 
     const val FONT_REGULAR = "NanumBarunGothic.ttf"
     const val FONT_BOLD = "NanumBarunGothicBold.ttf"
+
+    const val FONT_PRESET_HYBRID = 0 // 12px 픽셀정렬(Galmuri11) + 16px 고딕(NanumBarunGothic)
+    const val FONT_PRESET_PIXEL = 1  // 전체 픽셀(Galmuri11)
+    const val FONT_PRESET_GOTHIC = 2 // 전체 고딕(NanumBarunGothic)
+
+    fun fontPresetLabel(preset: Int): String = when (preset) {
+        FONT_PRESET_PIXEL -> "전체 픽셀"
+        FONT_PRESET_GOTHIC -> "전체 고딕"
+        else -> "하이브리드"
+    }
 
     private fun rootDir(ctx: Context): File = File(ctx.filesDir, "hotpatch")
     private fun activeDir(ctx: Context): File = File(rootDir(ctx), "active")
@@ -116,28 +126,62 @@ object HotPatchManager {
     }
 
     /**
-     * Load Regular + Bold fonts and apply remaster_patch.json font tuning into native engine.
-     * Safe to call both on initial game start and live right after applying a hot-patch!
+     * Load fonts and apply font preset + remaster_patch.json tuning into native engine.
+     * Safe to call on game start, right after hot-patch, or when switching font presets in ⚙ 메뉴!
      */
-    fun applyFontsAndTuning(ctx: Context) {
-        loadFontBytes(ctx, FONT_REGULAR)?.let { NativeBridge.nativeLoadFont(it) }
-        loadFontBytes(ctx, FONT_BOLD)?.let { NativeBridge.nativeLoadBoldFont(it) }
+    fun applyFontsAndTuning(ctx: Context, preset: Int = FONT_PRESET_HYBRID) {
+        val regBytes = loadFontBytes(ctx, FONT_REGULAR)
+        val boldBytes = loadFontBytes(ctx, FONT_BOLD)
 
-        val cfgText = readPatchText(ctx, "remaster_patch.json")
-        if (cfgText != null) {
-            try {
-                val root = JSONObject(cfgText)
-                val font = root.optJSONObject("font") ?: root
+        when (preset) {
+            FONT_PRESET_PIXEL -> {
+                (boldBytes ?: regBytes)?.let {
+                    NativeBridge.nativeLoadFont(it)
+                    NativeBridge.nativeLoadBoldFont(it)
+                }
                 NativeBridge.nativeSetFontTuning(
-                    boldMaxPx = font.optInt("boldMaxPx", 14),
-                    smallScale = font.optDouble("smallScale", 1.08).toFloat(),
-                    largeScale = font.optDouble("largeScale", 1.00).toFloat(),
-                    gammaSmall = font.optDouble("gammaSmall", 0.52).toFloat(),
-                    gammaLarge = font.optDouble("gammaLarge", 0.72).toFloat(),
-                    solidCutSmall = font.optInt("solidCutSmall", 140),
-                    ckeyThreshold = font.optInt("ckeyThreshold", 68)
+                    boldMaxPx = 32,
+                    smallScale = 1.16667f,
+                    largeScale = 1.16667f,
+                    gammaSmall = 1.00f,
+                    gammaLarge = 1.00f,
+                    solidCutSmall = 160,
+                    ckeyThreshold = 128
                 )
-            } catch (_: Exception) {}
+            }
+            FONT_PRESET_GOTHIC -> {
+                regBytes?.let { NativeBridge.nativeLoadFont(it) }
+                boldBytes?.let { NativeBridge.nativeLoadBoldFont(it) }
+                NativeBridge.nativeSetFontTuning(
+                    boldMaxPx = 0,
+                    smallScale = 0.94f,
+                    largeScale = 0.98f,
+                    gammaSmall = 0.45f,
+                    gammaLarge = 0.68f,
+                    solidCutSmall = 120,
+                    ckeyThreshold = 64
+                )
+            }
+            else -> {
+                regBytes?.let { NativeBridge.nativeLoadFont(it) }
+                boldBytes?.let { NativeBridge.nativeLoadBoldFont(it) }
+                val cfgText = readPatchText(ctx, "remaster_patch.json")
+                if (cfgText != null) {
+                    try {
+                        val root = JSONObject(cfgText)
+                        val font = root.optJSONObject("font") ?: root
+                        NativeBridge.nativeSetFontTuning(
+                            boldMaxPx = font.optInt("boldMaxPx", 14),
+                            smallScale = font.optDouble("smallScale", 1.16667).toFloat(),
+                            largeScale = font.optDouble("largeScale", 0.96).toFloat(),
+                            gammaSmall = font.optDouble("gammaSmall", 1.00).toFloat(),
+                            gammaLarge = font.optDouble("gammaLarge", 0.70).toFloat(),
+                            solidCutSmall = font.optInt("solidCutSmall", 160),
+                            ckeyThreshold = font.optInt("ckeyThreshold", 128)
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
         }
     }
 

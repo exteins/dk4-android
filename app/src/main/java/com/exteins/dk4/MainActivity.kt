@@ -4,12 +4,15 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -25,8 +28,12 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -44,6 +51,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
         private const val REQ_PICK_FOLDER = 1001
+        private const val REQ_EXPORT_BACKUP = 1002
+        private const val REQ_IMPORT_BACKUP = 1003
         private const val PREFS_NAME = "dk4_prefs"
         private const val LONG_PRESS_MS = 420L
 
@@ -66,6 +75,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var rootLayout: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var statusLabel: TextView
+    private lateinit var sailingHudBanner: TextView
     private lateinit var tradeAdvisorBanner: TextView
     private lateinit var contextualModalBar: LinearLayout
     private lateinit var quickSaveBar: LinearLayout
@@ -93,7 +103,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var drawerPadToggleBtn: TextView
     private lateinit var drawerPadLayoutBtn: TextView
     private lateinit var drawerTouchModeBtn: TextView
-    private lateinit var drawerFilterBtn: TextView
     private lateinit var drawerSpeedBtn: TextView
     private lateinit var drawerTradeAdvisorBtn: TextView
     private lateinit var drawerGuideBtn: TextView
@@ -109,6 +118,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var gameThread: Thread? = null
     private var lastTradeAdviceText: String? = null
     private var lastModalMode: String = "none"
+    private var lastBattleKind: String = "none"
+    private var lastScene: String = ""
+    private var lastAutoSavedPortId: Int = -1
+    private var lastSafetyAlertKey: String = ""
+    private var autoPortRingIdx: Int = 0
 
     private var gameBitmap: Bitmap? = null
     private val drawPaint = Paint()
@@ -150,9 +164,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     @Volatile private var stickKeyboardMode = true   // true = 항해/키보드, false = 마우스 커서
     private var useDpadMode = false                  // true = 십자키, false = 360° 스틱
     private var useVirtualGamepadMode = false        // true = 가상패드(A/B/X/Y/L/R), false = 기능패드(DH4 기능)
-    private var tradeAdvisorEnabled = true           // Item 11: 교역소 시세/추천도시 ON/OFF
-    private var scenarioGuideEnabled = true          // Item 13: 동료 위치/이벤트 공략 ON/OFF
-    private var autoSailTrimEnabled = false          // v0.7.0: 수동항해 시 풍향 자동 돛 조정 ON/OFF
+    private var tradeAdvisorEnabled = true           // 교역소 시세/추천도시 ON/OFF
+    private var scenarioGuideEnabled = true          // 동료 위치/이벤트 공략 ON/OFF
+    private var autoSailTrimEnabled = false          // 수동항해 시 풍향 자동 돛 조정 ON/OFF
+    private var radarEnabled = true                  // v0.9.0: 항해 중 발견물/보물 근접 레이더 ON/OFF
+    private var safetySlowdownEnabled = true         // v0.9.0: 식량/물/피로/해전 안전 자동감속 ON/OFF
+    private var fontPreset = HotPatchManager.FONT_PRESET_HYBRID // v0.9.0: 0=하이브리드, 1=전체픽셀, 2=전체고딕
+    private var padAlphaPct = 100                    // v0.9.0: 패드 투명도 35..100%
+    private var portraitMode = false                 // v0.9.0: 세로 한손 모드 ON/OFF
     private var trackpadMode = false
     private var padVisible = true
     private var crispPixelMode = true
@@ -189,15 +208,43 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     }
                     Toast.makeText(this@MainActivity, display, Toast.LENGTH_LONG).show()
                 }
+
                 val gameStatusRaw = NativeBridge.nativeGetGameStatusJson()
-                val modalMode = try {
-                    if (gameStatusRaw.isNotEmpty()) JSONObject(gameStatusRaw).optString("modal", "none") else "none"
+                val statusObj = try {
+                    if (gameStatusRaw.isNotEmpty()) JSONObject(gameStatusRaw) else JSONObject()
                 } catch (_: Exception) {
-                    "none"
+                    JSONObject()
                 }
-                if (modalMode != lastModalMode) {
-                    updateContextualModalBar(modalMode)
+                val scene = statusObj.optString("scene", "")
+                val modalMode = statusObj.optString("modal", "none")
+                val battleKind = statusObj.optString("battleKind", "none")
+                val portId = statusObj.optInt("portId", -1)
+                val portName = statusObj.optString("portName", "")
+
+                // 1) Automatic 3-Slot Port-Entry Save-State Ring Buffer
+                if (scene == "ocean") {
+                    lastAutoSavedPortId = -1
+                } else if (lastScene.isNotEmpty() && lastScene != "port" && lastScene != "boot" &&
+                    scene == "port" && portId >= 0 && portId != lastAutoSavedPortId
+                ) {
+                    lastAutoSavedPortId = portId
+                    savePortAutoRing(portName.ifEmpty { "항구" })
                 }
+                lastScene = scene
+
+                // 2) Battle Auto-Slowdown & Contextual Action Bar
+                if (modalMode == "battle" && lastModalMode != "battle" && safetySlowdownEnabled && speedMult > 1) {
+                    setSpeedMult(1, "해전 돌입 — 자동 1x 감속")
+                }
+                if (modalMode != lastModalMode || (modalMode == "battle" && battleKind != lastBattleKind)) {
+                    lastBattleKind = battleKind
+                    updateContextualModalBar(modalMode, battleKind)
+                }
+
+                // 3) Sailing Proximity Radar & Safety Guard HUD
+                updateSailingHud(statusObj)
+
+                // 4) Market Trade Advisor Banner
                 if (tradeAdvisorEnabled) {
                     val formatted = RemasterDialogs.formatTradeAdvice(NativeBridge.nativeGetMarketAdviceJson())
                     if (formatted != lastTradeAdviceText) {
@@ -233,6 +280,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         tradeAdvisorEnabled = prefs.getBoolean("trade_advisor_enabled", true)
         scenarioGuideEnabled = prefs.getBoolean("scenario_guide_enabled", true)
         autoSailTrimEnabled = prefs.getBoolean("auto_sail_trim", false)
+        radarEnabled = prefs.getBoolean("radar_enabled", true)
+        safetySlowdownEnabled = prefs.getBoolean("safety_slowdown_enabled", true)
+        fontPreset = prefs.getInt("font_preset", HotPatchManager.FONT_PRESET_HYBRID).coerceIn(0, 2)
+        padAlphaPct = prefs.getInt("pad_alpha_pct", 100).coerceIn(35, 100)
+        portraitMode = prefs.getBoolean("portrait_mode", false)
+        autoPortRingIdx = prefs.getInt("auto_port_ring_idx", 0).coerceIn(0, 2)
         trackpadMode = prefs.getBoolean("trackpad_mode", false)
         padVisible = prefs.getBoolean("pad_visible", true)
         crispPixelMode = prefs.getBoolean("crisp_pixel_mode", true)
@@ -241,6 +294,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         sfxVolumePct = prefs.getInt("sfx_volume_pct", 100).coerceIn(0, 100)
         showVirtualCursor = trackpadMode || !stickKeyboardMode
         drawPaint.isFilterBitmap = !crispPixelMode
+
+        applyRequestedOrientation()
 
         val d = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * d).toInt()
@@ -259,6 +314,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
+        buildSailingHudBanner(::dp)
         buildTradeAdvisorBanner(::dp)
         buildContextualModalBar(::dp)
         buildTopLeftQuickSaveBar(::dp)
@@ -289,6 +345,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         applyRemasterTogglesUi()
         applyAutoSailTrimUi()
         applyPadVisibility()
+        applyPadAlpha()
+        applyLayoutForOrientation(isPortraitNow())
         applyAudioVolumes()
         setContentView(rootLayout)
 
@@ -306,6 +364,164 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             HotPatchManager.onAppBootSucceeded(this)
             setDrawerExpanded(true)
         }
+    }
+
+    private fun isPortraitNow(): Boolean =
+        resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+
+    private fun applyRequestedOrientation() {
+        requestedOrientation = if (portraitMode) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        hideSystemUi()
+        applyLayoutForOrientation(newConfig.orientation == Configuration.ORIENTATION_PORTRAIT)
+        forceRedraw.set(true)
+    }
+
+    private fun applyLayoutForOrientation(isPortrait: Boolean) {
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val portraitGameBottomPx = dp(42) + (resources.displayMetrics.widthPixels * 3 / 4)
+
+        if (this::sailingHudBanner.isInitialized) {
+            val lp = sailingHudBanner.layoutParams as? FrameLayout.LayoutParams
+            if (lp != null) {
+                lp.topMargin = if (isPortrait) portraitGameBottomPx + dp(4) else dp(6)
+                sailingHudBanner.layoutParams = lp
+            }
+        }
+        if (this::contextualModalBar.isInitialized) {
+            val lp = contextualModalBar.layoutParams as? FrameLayout.LayoutParams
+            if (lp != null) {
+                lp.topMargin = if (isPortrait) portraitGameBottomPx + dp(4) else dp(40)
+                contextualModalBar.layoutParams = lp
+            }
+        }
+        if (this::tradeAdvisorBanner.isInitialized) {
+            val lp = tradeAdvisorBanner.layoutParams as? FrameLayout.LayoutParams
+            if (lp != null) {
+                if (isPortrait) {
+                    lp.gravity = Gravity.TOP or Gravity.START
+                    lp.topMargin = portraitGameBottomPx + dp(4)
+                    lp.leftMargin = dp(6)
+                    lp.bottomMargin = 0
+                } else {
+                    lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    lp.topMargin = 0
+                    lp.leftMargin = 0
+                    lp.bottomMargin = dp(4)
+                }
+                tradeAdvisorBanner.layoutParams = lp
+            }
+        }
+    }
+
+    private fun applyPadAlpha() {
+        val a = (padAlphaPct / 100f).coerceIn(0.35f, 1.0f)
+        if (this::leftPadContainer.isInitialized) leftPadContainer.alpha = a
+        if (this::rightPadContainer.isInitialized) rightPadContainer.alpha = a
+        if (this::quickSaveBar.isInitialized) quickSaveBar.alpha = a
+        if (this::contextualModalBar.isInitialized) contextualModalBar.alpha = a
+    }
+
+    /** Non-touch-blocking Top-Center Sailing Proximity Radar & Safety Guard HUD pill. */
+    private fun buildSailingHudBanner(dp: (Int) -> Int) {
+        sailingHudBanner = TextView(this).apply {
+            setTextColor(0xFFEAF6FF.toInt())
+            textSize = 10.5f
+            gravity = Gravity.CENTER
+            maxWidth = dp(330)
+            background = MobilePadUi.makeBg(this@MainActivity, 0xD60B1828.toInt(), 0xCC58C8E8.toInt(), radiusDp = 12f)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+        rootLayout.addView(
+            sailingHudBanner,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                topMargin = dp(6)
+            }
+        )
+    }
+
+    private fun updateSailingHud(statusObj: JSONObject) {
+        val scene = statusObj.optString("scene", "")
+        if (scene != "ocean" && scene != "battle") {
+            if (sailingHudBanner.visibility != View.GONE) {
+                sailingHudBanner.visibility = View.GONE
+            }
+            lastSafetyAlertKey = ""
+            return
+        }
+
+        val food = statusObj.optInt("food", -1)
+        val water = statusObj.optInt("water", -1)
+        val fatigue = statusObj.optInt("fatigue", -1)
+        val lat10 = statusObj.optInt("lat10", 0)
+        val lon10 = statusObj.optInt("lon10", 0)
+
+        val warnings = mutableListOf<String>()
+        if (food in 0..5) warnings.add("🍖식량 ${food}일")
+        if (water in 0..5) warnings.add("💧물 ${water}일")
+        if (fatigue >= 80) warnings.add("😓피로 $fatigue")
+
+        if (warnings.isNotEmpty()) {
+            val alertKey = warnings.joinToString("|")
+            if (safetySlowdownEnabled && speedMult > 1 && alertKey != lastSafetyAlertKey) {
+                setSpeedMult(1, "안전 감속 1x (${warnings.joinToString(" · ")})")
+            }
+            lastSafetyAlertKey = alertKey
+        } else {
+            lastSafetyAlertKey = ""
+        }
+
+        val radarText = if (radarEnabled && scene == "ocean" && (lat10 != 0 || lon10 != 0)) {
+            val hit = DiscoveryAtlas.findNearest(lat10 / 10.0, lon10 / 10.0, 7.0)
+            if (hit != null) {
+                val icon = when (hit.entry.kind) {
+                    "보물/장비" -> "💎"
+                    "보급항" -> "⚓"
+                    else -> "🧭"
+                }
+                val coord = DiscoveryAtlas.formatCoordInt(hit.entry.lat, hit.entry.lon)
+                String.format(Locale.US, "%s %s %.1f° %s (%s)", icon, hit.compass, hit.distDeg, hit.entry.name, coord)
+            } else null
+        } else null
+
+        if (warnings.isEmpty() && radarText == null) {
+            if (sailingHudBanner.visibility != View.GONE) sailingHudBanner.visibility = View.GONE
+            return
+        }
+
+        val sb = StringBuilder()
+        if (warnings.isNotEmpty()) {
+            sb.append("⚠️ ").append(warnings.joinToString(" · "))
+        }
+        if (radarText != null) {
+            if (sb.isNotEmpty()) sb.append("\n")
+            sb.append(radarText)
+        }
+        val text = sb.toString()
+        if (sailingHudBanner.text.toString() != text) {
+            sailingHudBanner.text = text
+        }
+        sailingHudBanner.background = if (warnings.isNotEmpty()) {
+            MobilePadUi.makeBg(this, 0xE644161A.toInt(), 0xFFFF8866.toInt(), radiusDp = 12f)
+        } else {
+            MobilePadUi.makeBg(this, 0xD60B1C2E.toInt(), 0xCC68D8E8.toInt(), radiusDp = 12f)
+        }
+        sailingHudBanner.visibility = View.VISIBLE
     }
 
     /** Item 11: Non-touch-blocking Market Trade Price & Recommended Cities banner. */
@@ -334,7 +550,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     /**
-     * Compact 2-row contextual action card docked inside the right black pillarbox (below ⚙ 메뉴),
+     * Compact contextual action card docked inside the right black pillarbox (below ⚙ 메뉴),
      * so it NEVER covers the 4:3 game viewport or the Invest dialog title/cost bar.
      */
     private fun buildContextualModalBar(dp: (Int) -> Int) {
@@ -363,7 +579,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         uiHandler.postDelayed({ NativeBridge.nativeKey(vk, false) }, 45L)
     }
 
-    private fun updateContextualModalBar(modal: String) {
+    private fun updateContextualModalBar(modal: String, battleKind: String = "none") {
         lastModalMode = modal
         contextualModalBar.removeAllViews()
         if (modal == "none" || modal.isEmpty()) {
@@ -386,10 +602,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             bgColor = bgColor,
             pressedColor = pressedColor,
             strokeColor = strokeColor,
-            textSizeSp = 10f,
+            textSizeSp = 9.5f,
             minWidthDp = widthDp,
-            minHeightDp = 28,
-            padHDp = 3,
+            minHeightDp = 26,
+            padHDp = 2,
             padVDp = 2,
             onClick = onClick
         )
@@ -464,6 +680,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 )
                 addPairRow(
                     makeBtn(
+                        "💰 일괄매각",
+                        bgColor = 0xCC3C2B12.toInt(),
+                        strokeColor = 0xEEF0C060.toInt(),
+                        pressedColor = 0xEED89828.toInt(),
+                        widthDp = 50
+                    ) { NativeBridge.nativeModalAction(6) },
+                    makeBtn(
+                        "📦 최대매입",
+                        bgColor = 0xCC1E3B28.toInt(),
+                        strokeColor = 0xEE7CE098.toInt(),
+                        pressedColor = 0xEE36A858.toInt(),
+                        widthDp = 50
+                    ) { NativeBridge.nativeModalAction(7) },
+                    isLast = false
+                )
+                addPairRow(
+                    makeBtn(
                         "↺ 다시",
                         bgColor = 0xCC243044.toInt(),
                         strokeColor = 0xCC8CC0E4.toInt(),
@@ -500,6 +733,50 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         pressedColor = 0xEE2CA8B8.toInt(),
                         widthDp = 104
                     ) { NativeBridge.nativeModalAction(5) },
+                    isLast = true
+                )
+                contextualModalBar.visibility = if (drawerExpanded) View.GONE else View.VISIBLE
+            }
+            "battle" -> {
+                val bTitle = when (battleKind) {
+                    "cannon" -> "💣 포격전"
+                    "boarding" -> "⚔ 백병전"
+                    "duel" -> "🗡 일기토"
+                    else -> "⚔ 해전"
+                }
+                contextualModalBar.addView(TextView(this).apply {
+                    text = bTitle
+                    textSize = 10f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(0xFFFFD080.toInt())
+                    gravity = Gravity.CENTER
+                    setPadding(0, 0, 0, dp(2))
+                })
+                addFullRow(
+                    makeBtn(
+                        "⚔ 확인/공격",
+                        bgColor = 0xCC441B1E.toInt(),
+                        strokeColor = 0xFFFF9070.toInt(),
+                        pressedColor = 0xEED85040.toInt(),
+                        widthDp = 104
+                    ) { sendKeyTap(VK_RETURN) },
+                    isLast = false
+                )
+                addPairRow(
+                    makeBtn(
+                        "1x 감속",
+                        bgColor = 0xCC1C3248.toInt(),
+                        strokeColor = 0xCC80C8F0.toInt(),
+                        pressedColor = 0xDD4088C0.toInt(),
+                        widthDp = 50
+                    ) { setSpeedMult(1, "해전 1x 속도") },
+                    makeBtn(
+                        "✕ 취소",
+                        bgColor = 0xCC3C1A22.toInt(),
+                        strokeColor = 0xCCE08078.toInt(),
+                        pressedColor = 0xDDD04A4A.toInt(),
+                        widthDp = 50
+                    ) { sendKeyTap(VK_ESCAPE) },
                     isLast = true
                 )
                 contextualModalBar.visibility = if (drawerExpanded) View.GONE else View.VISIBLE
@@ -1125,7 +1402,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         drawerPadToggleBtn = makeItem(if (padVisible) "패드ON" else "패드OFF") { setPadVisible(!padVisible) }
         drawerSpeedBtn = makeItem("배속${speedMult}x") { cycleSpeed() }
         drawerTouchModeBtn = makeItem(if (trackpadMode) "커서터치" else "직접터치") { setTouchMode(!trackpadMode) }
-        drawerFilterBtn = makeItem(if (crispPixelMode) "픽셀" else "부드럽") { setCrispPixelMode(!crispPixelMode) }
+        val worldDashBtn = makeItem("세계현황") { openWorldDashboard() }
         drawerTradeAdvisorBtn = makeItem(if (tradeAdvisorEnabled) "시세ON" else "시세OFF") {
             setTradeAdvisorEnabled(!tradeAdvisorEnabled)
         }
@@ -1139,6 +1416,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setVirtualGamepadMode(!useVirtualGamepadMode)
         }
 
+        val displayPadBtn = makeItem("화면/패드") {
+            setDrawerExpanded(false)
+            showDisplayAndPadDialog()
+        }
         val keyMapBtn = makeItem("키매핑") {
             setDrawerExpanded(false)
             releaseAllInputs()
@@ -1157,31 +1438,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setDrawerExpanded(false)
             UpdateManager.checkForUpdate(this, silent = false, onHotPatchApplied = ::onHotPatchApplied)
         }
-        val folderBtn = MobilePadUi.makePadButton(
-            this,
-            label = "게임 폴더 변경",
-            bgColor = 0xCC16283C.toInt(),
-            textSizeSp = 9.5f,
-            minWidthDp = 106,
-            minHeightDp = 26,
-            padHDp = 4,
-            padVDp = 2,
-            onClick = {
-                setDrawerExpanded(false)
-                openSafFolderPicker()
-            }
-        )
+        val folderBtn = makeItem("폴더변경") {
+            setDrawerExpanded(false)
+            openSafFolderPicker()
+        }
 
         addMenuRow(drawerPadToggleBtn, drawerSpeedBtn)
-        addMenuRow(drawerTouchModeBtn, drawerFilterBtn)
+        addMenuRow(drawerTouchModeBtn, worldDashBtn)
         addMenuRow(drawerTradeAdvisorBtn, drawerGuideBtn)
         addMenuRow(drawerAutoSailTrimBtn, drawerPadLayoutBtn)
-        addMenuRow(keyMapBtn, audioBtn)
-        addMenuRow(notesBtn, updateBtn)
-        drawerDropdown.addView(
-            folderBtn,
-            LinearLayout.LayoutParams(dp(106), LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
+        addMenuRow(displayPadBtn, keyMapBtn)
+        addMenuRow(audioBtn, notesBtn)
+        addMenuRow(updateBtn, folderBtn, last = true)
 
         wrapper.addView(
             drawerDropdown,
@@ -1216,6 +1484,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         setDrawerExpanded(false)
         releaseAllInputs()
         RemasterDialogs.showScenarioGuideDialog(this) { hideSystemUi() }
+    }
+
+    private fun openWorldDashboard() {
+        setDrawerExpanded(false)
+        releaseAllInputs()
+        RemasterDialogs.showWorldDashboardDialog(this) { hideSystemUi() }
     }
 
     private fun toggleDrawer() = setDrawerExpanded(!drawerExpanded)
@@ -1374,10 +1648,161 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun setCrispPixelMode(crisp: Boolean) {
         crispPixelMode = crisp
         drawPaint.isFilterBitmap = !crisp
-        drawerFilterBtn.text = if (crisp) "픽셀" else "부드럽"
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("crisp_pixel_mode", crisp).apply()
         forceRedraw.set(true)
+    }
+
+    private fun setFontPreset(preset: Int) {
+        fontPreset = preset.coerceIn(0, 2)
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("font_preset", fontPreset).apply()
+        if (running.get()) {
+            try {
+                HotPatchManager.applyFontsAndTuning(this, fontPreset)
+                forceRedraw.set(true)
+            } catch (_: Exception) {}
+        }
+        Toast.makeText(this, "폰트 프리셋: ${HotPatchManager.fontPresetLabel(fontPreset)}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showDisplayAndPadDialog() {
+        releaseAllInputs()
+        val d = resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+
+        // 1) Font Preset Switcher (Live)
+        box.addView(TextView(this).apply {
+            text = "🔤 폰트 스타일 (실시간 즉시 전환)"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(4))
+        })
+        val fontGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val rHybrid = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "하이브리드 — 메뉴/도시 12px 픽셀 + 대화/금액 16px 고딕 (추천)"
+            textSize = 12f
+        }
+        val rPixel = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "전체 픽셀 — 클래식 레트로 도트 감성 (Galmuri11)"
+            textSize = 12f
+        }
+        val rGothic = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "전체 고딕 — 부드러운 안티앨리어싱 (나눔바른고딕)"
+            textSize = 12f
+        }
+        fontGroup.addView(rHybrid)
+        fontGroup.addView(rPixel)
+        fontGroup.addView(rGothic)
+        fontGroup.check(
+            when (fontPreset) {
+                HotPatchManager.FONT_PRESET_PIXEL -> rPixel.id
+                HotPatchManager.FONT_PRESET_GOTHIC -> rGothic.id
+                else -> rHybrid.id
+            }
+        )
+        fontGroup.setOnCheckedChangeListener { _, checkedId ->
+            val next = when (checkedId) {
+                rPixel.id -> HotPatchManager.FONT_PRESET_PIXEL
+                rGothic.id -> HotPatchManager.FONT_PRESET_GOTHIC
+                else -> HotPatchManager.FONT_PRESET_HYBRID
+            }
+            if (next != fontPreset) setFontPreset(next)
+        }
+        box.addView(fontGroup)
+
+        // 2) Pad Opacity Slider (35%..100%)
+        val alphaLabel = TextView(this).apply {
+            text = "🎚 패드 투명도: $padAlphaPct%"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        val alphaBar = SeekBar(this).apply {
+            max = 65 // 35..100
+            progress = (padAlphaPct - 35).coerceIn(0, 65)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    padAlphaPct = (value + 35).coerceIn(35, 100)
+                    alphaLabel.text = "🎚 패드 투명도: $padAlphaPct%"
+                    applyPadAlpha()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putInt("pad_alpha_pct", padAlphaPct).apply()
+                }
+            })
+        }
+        box.addView(alphaLabel)
+        box.addView(alphaBar)
+
+        // 3) Screen & Sailing Convenience CheckBoxes
+        box.addView(TextView(this).apply {
+            text = "📱 화면 · 항해 편의 설정"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(12), 0, dp(4))
+        })
+
+        val cbPortrait = CheckBox(this).apply {
+            text = "세로 한손 모드 (상단 4:3 게임화면 · 하단 양손/한손 패드)"
+            textSize = 12.5f
+            isChecked = portraitMode
+            setOnCheckedChangeListener { _, checked ->
+                portraitMode = checked
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    .putBoolean("portrait_mode", checked).apply()
+                applyRequestedOrientation()
+            }
+        }
+        val cbCrisp = CheckBox(this).apply {
+            text = "선명한 픽셀 스케일링 (도트 선명화)"
+            textSize = 12.5f
+            isChecked = crispPixelMode
+            setOnCheckedChangeListener { _, checked -> setCrispPixelMode(checked) }
+        }
+        val cbRadar = CheckBox(this).apply {
+            text = "항해 중 발견물·보물 근접 레이더 표시"
+            textSize = 12.5f
+            isChecked = radarEnabled
+            setOnCheckedChangeListener { _, checked ->
+                radarEnabled = checked
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    .putBoolean("radar_enabled", checked).apply()
+            }
+        }
+        val cbSafety = CheckBox(this).apply {
+            text = "식량·물 부족 / 피로 80+ / 해전 돌입 시 자동 1x 감속"
+            textSize = 12.5f
+            isChecked = safetySlowdownEnabled
+            setOnCheckedChangeListener { _, checked ->
+                safetySlowdownEnabled = checked
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    .putBoolean("safety_slowdown_enabled", checked).apply()
+            }
+        }
+        box.addView(cbPortrait)
+        box.addView(cbCrisp)
+        box.addView(cbRadar)
+        box.addView(cbSafety)
+
+        val scroll = ScrollView(this).apply { addView(box) }
+        AlertDialog.Builder(this)
+            .setTitle("화면 · 폰트 · 패드 설정")
+            .setView(scroll)
+            .setPositiveButton("닫기", null)
+            .setOnDismissListener { hideSystemUi() }
+            .show()
     }
 
     private fun setPadVisible(visible: Boolean) {
@@ -1395,11 +1820,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         drawerPadToggleBtn.text = if (padVisible) "패드ON" else "패드OFF"
     }
 
-    private fun cycleSpeed() {
-        speedMult = when (speedMult) { 1 -> 2; 2 -> 4; else -> 1 }
+    private fun setSpeedMult(mult: Int, toastMsg: String? = null) {
+        speedMult = mult.coerceIn(1, 4)
         NativeBridge.nativeSetSpeedMult(speedMult)
-        drawerSpeedBtn.text = "배속${speedMult}x"
-        Toast.makeText(this, "게임 속도: ${speedMult}x", Toast.LENGTH_SHORT).show()
+        if (this::drawerSpeedBtn.isInitialized) {
+            drawerSpeedBtn.text = "배속${speedMult}x"
+        }
+        if (toastMsg != null) {
+            Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun cycleSpeed() {
+        val next = when (speedMult) { 1 -> 2; 2 -> 4; else -> 1 }
+        setSpeedMult(next, "게임 속도: ${next}x")
     }
 
     private fun dispatchConfirmCancel(isConfirm: Boolean, down: Boolean) {
@@ -1508,9 +1942,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .apply()
     }
 
-    // --- Instant Save-State (1-tap Quick Save / Quick Load + 3-Slot Manager) ---
+    // --- Instant Save-State (Quick Save/Load + 3-Slot Manager + 3-Slot Port Auto-Save Ring + ZIP Backup) ---
     private fun saveStatesDir(): File = File(filesDir, "savestates").apply { mkdirs() }
     private fun slotFile(name: String): File = File(saveStatesDir(), "$name.dk4s")
+
+    private fun savePortAutoRing(portName: String) {
+        val slotNum = (autoPortRingIdx % 3) + 1
+        autoPortRingIdx = slotNum % 3
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("auto_port_ring_idx", autoPortRingIdx)
+            .putString("auto_port_name_$slotNum", portName)
+            .apply()
+        performSaveState(slotFile("auto_port_$slotNum"), "입항 자동저장($portName)", silent = true)
+    }
 
     private fun quickSaveSlot1() {
         if (!running.get()) {
@@ -1541,6 +1985,24 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return String.format("%s (%.1f MB)", df.format(Date(file.lastModified())), mb)
     }
 
+    private fun launchExportBackup() {
+        val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, "dk4_backup_$ts.zip")
+        }
+        startActivityForResult(intent, REQ_EXPORT_BACKUP)
+    }
+
+    private fun launchImportBackup() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+        }
+        startActivityForResult(intent, REQ_IMPORT_BACKUP)
+    }
+
     private fun showSaveStateDialog() {
         if (!running.get()) {
             Toast.makeText(this, "게임을 먼저 실행해 주세요", Toast.LENGTH_SHORT).show()
@@ -1548,34 +2010,46 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         releaseAllInputs()
         val d = resources.displayMetrics.density
-        val pad = (14 * d).toInt()
+        fun dp(v: Int) = (v * d).toInt()
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, (10 * d).toInt(), pad, (6 * d).toInt())
+            setPadding(dp(14), dp(8), dp(14), dp(6))
         }
 
         var dialog: AlertDialog? = null
+
+        fun addSectionTitle(text: String) {
+            root.addView(TextView(this).apply {
+                this.text = text
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(0xFF1A4C6E.toInt())
+                setPadding(0, dp(8), 0, dp(3))
+            })
+        }
 
         fun addSlotRow(title: String, fileKey: String, allowSave: Boolean) {
             val f = slotFile(fileKey)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, (5 * d).toInt(), 0, (5 * d).toInt())
+                setPadding(0, dp(3), 0, dp(3))
             }
             val infoCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            infoCol.addView(TextView(this).apply { text = title; textSize = 14f })
+            infoCol.addView(TextView(this).apply { text = title; textSize = 13.5f })
             infoCol.addView(TextView(this).apply {
                 text = formatSlotInfo(f)
-                textSize = 11.5f
-                setTextColor(0xFF888888.toInt())
+                textSize = 11f
+                setTextColor(0xFF777777.toInt())
             })
             row.addView(infoCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
             if (allowSave) {
                 row.addView(Button(this).apply {
                     text = "저장"
-                    textSize = 12f
+                    textSize = 11.5f
                     setOnClickListener {
                         dialog?.dismiss()
                         performSaveState(f, title)
@@ -1584,7 +2058,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
             row.addView(Button(this).apply {
                 text = "불러오기"
-                textSize = 12f
+                textSize = 11.5f
                 isEnabled = f.isFile && f.length() > 0L
                 setOnClickListener {
                     dialog?.dismiss()
@@ -1594,14 +2068,51 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             root.addView(row)
         }
 
-        addSlotRow("자동 저장", "auto", allowSave = false)
+        addSectionTitle("💾 수동 · 백그라운드 슬롯")
+        addSlotRow("자동 저장 (앱 전환)", "auto", allowSave = false)
         addSlotRow("슬롯 1 (빠른저장)", "slot1", allowSave = true)
         addSlotRow("슬롯 2", "slot2", allowSave = true)
         addSlotRow("슬롯 3", "slot3", allowSave = true)
 
+        addSectionTitle("⚓ 항구 입항 자동저장 (최근 3회 순환)")
+        for (i in 1..3) {
+            val pname = prefs.getString("auto_port_name_$i", "") ?: ""
+            val label = if (pname.isNotEmpty()) "입항 #$i — $pname" else "입항 자동 #$i"
+            addSlotRow(label, "auto_port_$i", allowSave = false)
+        }
+
+        addSectionTitle("📦 세이브 ZIP 백업 · 복원 (기기 이전/보관)")
+        val backupRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val exportBtn = Button(this).apply {
+            text = "📤 ZIP 내보내기"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener {
+                dialog?.dismiss()
+                launchExportBackup()
+            }
+        }
+        val importBtn = Button(this).apply {
+            text = "📥 ZIP 복원"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener {
+                dialog?.dismiss()
+                launchImportBackup()
+            }
+        }
+        backupRow.addView(exportBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        backupRow.addView(importBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(backupRow)
+
+        val scroll = ScrollView(this).apply { addView(root) }
         dialog = AlertDialog.Builder(this)
-            .setTitle("세이브 슬롯 관리")
-            .setView(root)
+            .setTitle("세이브 슬롯 · 백업 관리")
+            .setView(scroll)
             .setNegativeButton("닫기", null)
             .setOnDismissListener { hideSystemUi() }
             .create()
@@ -1773,23 +2284,69 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     @Deprecated("Framework Activity callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK) {
-            val treeUri = data?.data ?: return
-            statusLabel.visibility = View.VISIBLE
-            statusLabel.text = "게임 파일 복사 중..."
-            Thread {
-                val targetDir = File(filesDir, "dh4pk")
-                targetDir.mkdirs()
-                val copied = copySafTree(treeUri, targetDir)
-                runOnUiThread {
-                    if (copied > 0 && findExeInDir(targetDir) != null) {
-                        setDrawerExpanded(false)
-                        startGame(targetDir)
-                    } else {
-                        statusLabel.text = "DH4PK.exe를 찾지 못했습니다 (복사된 파일: $copied)"
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        when (requestCode) {
+            REQ_PICK_FOLDER -> {
+                statusLabel.visibility = View.VISIBLE
+                statusLabel.text = "게임 파일 복사 중..."
+                Thread {
+                    val targetDir = File(filesDir, "dh4pk")
+                    targetDir.mkdirs()
+                    val copied = copySafTree(uri, targetDir)
+                    runOnUiThread {
+                        if (copied > 0 && findExeInDir(targetDir) != null) {
+                            setDrawerExpanded(false)
+                            startGame(targetDir)
+                        } else {
+                            statusLabel.text = "DH4PK.exe를 찾지 못했습니다 (복사된 파일: $copied)"
+                        }
                     }
-                }
-            }.start()
+                }.start()
+            }
+            REQ_EXPORT_BACKUP -> {
+                Toast.makeText(this, "세이브 백업 ZIP 생성 중...", Toast.LENGTH_SHORT).show()
+                Thread {
+                    try {
+                        val stats = SaveBackupManager.exportBackupZip(this, uri)
+                        val mb = stats.totalBytes / (1024.0 * 1024.0)
+                        runOnUiThread {
+                            Toast.makeText(
+                                this,
+                                String.format(
+                                    Locale.US,
+                                    "백업 완료! 게임세이브 %d개 · 상태슬롯 %d개 (%.1f MB)",
+                                    stats.gameSaves, stats.saveStates, mb
+                                ),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "백업 실패: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+            REQ_IMPORT_BACKUP -> {
+                Toast.makeText(this, "세이브 백업 ZIP 복원 중...", Toast.LENGTH_SHORT).show()
+                Thread {
+                    try {
+                        val stats = SaveBackupManager.importBackupZip(this, uri)
+                        runOnUiThread {
+                            Toast.makeText(
+                                this,
+                                "복원 완료! 게임세이브 ${stats.gameSaves}개 · 상태슬롯 ${stats.saveStates}개 (슬롯 메뉴에서 바로 불러올 수 있습니다)",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "복원 실패: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
         }
     }
 
@@ -1847,7 +2404,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         try {
-            HotPatchManager.applyFontsAndTuning(this)
+            HotPatchManager.applyFontsAndTuning(this, fontPreset)
         } catch (_: Exception) {
             Toast.makeText(this, "Font load warning", Toast.LENGTH_SHORT).show()
         }
@@ -1864,7 +2421,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun onHotPatchApplied() {
         if (running.get()) {
             try {
-                HotPatchManager.applyFontsAndTuning(this)
+                HotPatchManager.applyFontsAndTuning(this, fontPreset)
                 forceRedraw.set(true)
             } catch (_: Exception) {}
         }
@@ -1981,7 +2538,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val drawW = fw * scale
             val drawH = fh * scale
             val left = (cw - drawW) * 0.5f
-            val top = (ch - drawH) * 0.5f
+            val top = if (cw < ch) {
+                // Portrait One-Hand mode: pin 4:3 game viewport right below top quick bar
+                (42f * resources.displayMetrics.density).coerceAtMost((ch - drawH).coerceAtLeast(0f))
+            } else {
+                (ch - drawH) * 0.5f
+            }
             drawLeft = left
             drawTop = top
             drawWidth = drawW
@@ -2122,6 +2684,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             Dk4Action.PORT_QUICK_MENU -> if (down) openPortQuickActions()
             Dk4Action.AUTO_SAIL_MENU -> if (down) openAutoSailPicker()
             Dk4Action.SCENARIO_GUIDE -> if (down) openScenarioGuide()
+            Dk4Action.WORLD_DASHBOARD -> if (down) openWorldDashboard()
             Dk4Action.TOGGLE_AUTO_SAIL_TRIM -> if (down) setAutoSailTrim(!autoSailTrimEnabled)
             Dk4Action.MODAL_CONFIRM -> if (down) NativeBridge.nativeModalAction(1)
             Dk4Action.CYCLE_SPEED -> if (down) cycleSpeed()

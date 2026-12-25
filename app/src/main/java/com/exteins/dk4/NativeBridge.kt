@@ -47,6 +47,7 @@ object NativeBridge {
     external fun nativeGetMarketAdviceJson(): String
     external fun nativeGetConnectedCitiesJson(): String
     external fun nativeGetScenarioGuideJson(): String
+    external fun nativeGetWorldDashboardJson(): String
     external fun nativePortQuickAction(action: Int)
     external fun nativeStartAutoSail(targetCityId: Int)
     external fun nativeConsumeAutoSailStatus(): String
