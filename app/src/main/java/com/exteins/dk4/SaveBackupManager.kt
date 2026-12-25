@@ -13,8 +13,8 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Exports & restores all player progress as a portable ZIP via Android Storage Access Framework (SAF):
- *  - Native DH4PK in-game saves (filesDir/dh4pk/savedat*.dk4, *.sav)
- *  - Instant save states & auto-port ring slots (filesDir/savestates/*.dk4s)
+ *  - Native DH4PK in-game saves (filesDir/dh4pk/ savedat*.dk4, *.sav)
+ *  - Instant save states & auto-port ring slots (filesDir/savestates/ .dk4s files)
  *  - App preferences & gamepad key bindings (shared_prefs/dk4_prefs.xml)
  */
 object SaveBackupManager {
