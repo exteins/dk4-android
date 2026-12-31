@@ -6,12 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaPlayer
 import android.net.Uri
@@ -23,16 +18,11 @@ import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -47,7 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.hypot
 
-class MainActivity : Activity(), SurfaceHolder.Callback {
+class MainActivity : Activity() {
 
     companion object {
         private const val REQ_PICK_FOLDER = 1001
@@ -73,8 +63,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private lateinit var rootLayout: FrameLayout
-    private lateinit var surfaceView: SurfaceView
+    private lateinit var gameGlView: GameGlView
     private lateinit var statusLabel: TextView
+    private lateinit var sideCockpitHud: TextView
     private lateinit var sailingHudBanner: TextView
     private lateinit var tradeAdvisorBanner: TextView
     private lateinit var contextualModalBar: LinearLayout
@@ -104,11 +95,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var drawerPadLayoutBtn: TextView
     private lateinit var drawerTouchModeBtn: TextView
     private lateinit var drawerSpeedBtn: TextView
-    private lateinit var drawerTradeAdvisorBtn: TextView
-    private lateinit var drawerGuideBtn: TextView
-    private lateinit var drawerAutoSailTrimBtn: TextView
 
     private lateinit var gamepadMapper: GamepadMapper
+    private lateinit var remasterConfig: RemasterConfig
+    private val ambientAudio = AmbientAudioEngine()
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
@@ -122,16 +112,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lastScene: String = ""
     private var lastAutoSavedPortId: Int = -1
     private var lastSafetyAlertKey: String = ""
+    private var lastAppliedFontPreset: Int = -1
     private var autoPortRingIdx: Int = 0
-
-    private var gameBitmap: Bitmap? = null
-    private val drawPaint = Paint()
-    private val dstRect = RectF()
-    private val srcRect = Rect()
-    @Volatile private var drawLeft = 0f
-    @Volatile private var drawTop = 0f
-    @Volatile private var drawWidth = 0f
-    @Volatile private var drawHeight = 0f
 
     // Virtual cursor state (in guest 640x480 coordinates)
     @Volatile private var cursorX = 320f
@@ -160,21 +142,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         NativeBridge.nativeKey(vk, down)
     }
 
-    // Persisted UI / Remaster settings
+    // Persisted UI settings (Remaster & QoL toggles live in remasterConfig)
     @Volatile private var stickKeyboardMode = true   // true = 항해/키보드, false = 마우스 커서
     private var useDpadMode = false                  // true = 십자키, false = 360° 스틱
     private var useVirtualGamepadMode = false        // true = 가상패드(A/B/X/Y/L/R), false = 기능패드(DH4 기능)
-    private var tradeAdvisorEnabled = true           // 교역소 시세/추천도시 ON/OFF
-    private var scenarioGuideEnabled = true          // 동료 위치/이벤트 공략 ON/OFF
-    private var autoSailTrimEnabled = false          // 수동항해 시 풍향 자동 돛 조정 ON/OFF
-    private var radarEnabled = true                  // v0.9.0: 항해 중 발견물/보물 근접 레이더 ON/OFF
-    private var safetySlowdownEnabled = true         // v0.9.0: 식량/물/피로/해전 안전 자동감속 ON/OFF
-    private var fontPreset = HotPatchManager.FONT_PRESET_HYBRID // v0.9.0: 0=하이브리드, 1=전체픽셀, 2=전체고딕
-    private var padAlphaPct = 100                    // v0.9.0: 패드 투명도 35..100%
-    private var portraitMode = false                 // v0.9.0: 세로 한손 모드 ON/OFF
     private var trackpadMode = false
     private var padVisible = true
-    private var crispPixelMode = true
     private var drawerExpanded = false
     @Volatile private var speedMult = 1
     private var bgmVolumePct = 80
@@ -195,6 +168,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var gameDir: File? = null
     private var mediaPlayer: MediaPlayer? = null
     private var currentBgmTrack = -1
+    private var bgmFadeToken = 0
 
     private val remasterPollRunnable = object : Runnable {
         override fun run() {
@@ -221,10 +195,24 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 val portId = statusObj.optInt("portId", -1)
                 val portName = statusObj.optString("portName", "")
 
+                // Update GPU scene atmosphere & procedural ambient soundscape
+                ambientAudio.setScene(scene)
+                val nextMood = when (scene) {
+                    "ocean" -> GameGlView.MOOD_OCEAN
+                    "port" -> GameGlView.MOOD_PORT
+                    "battle" -> GameGlView.MOOD_BATTLE
+                    else -> GameGlView.MOOD_NONE
+                }
+                if (gameGlView.sceneMood != nextMood) {
+                    gameGlView.sceneMood = nextMood
+                    gameGlView.requestRender()
+                }
+
                 // 1) Automatic 3-Slot Port-Entry Save-State Ring Buffer
                 if (scene == "ocean") {
                     lastAutoSavedPortId = -1
-                } else if (lastScene.isNotEmpty() && lastScene != "port" && lastScene != "boot" &&
+                } else if (remasterConfig.autoPortSaveEnabled &&
+                    lastScene.isNotEmpty() && lastScene != "port" && lastScene != "boot" &&
                     scene == "port" && portId >= 0 && portId != lastAutoSavedPortId
                 ) {
                     lastAutoSavedPortId = portId
@@ -233,7 +221,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 lastScene = scene
 
                 // 2) Battle Auto-Slowdown & Contextual Action Bar
-                if (modalMode == "battle" && lastModalMode != "battle" && safetySlowdownEnabled && speedMult > 1) {
+                if (modalMode == "battle" && lastModalMode != "battle" && remasterConfig.safetySlowdownEnabled && speedMult > 1) {
                     setSpeedMult(1, "해전 돌입 — 자동 1x 감속")
                 }
                 if (modalMode != lastModalMode || (modalMode == "battle" && battleKind != lastBattleKind)) {
@@ -241,11 +229,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     updateContextualModalBar(modalMode, battleKind)
                 }
 
-                // 3) Sailing Proximity Radar & Safety Guard HUD
+                // 3) Live Side-Cockpit HUD & Sailing Proximity Radar / Safety Guard HUD
+                updateSideCockpitHud(statusObj)
                 updateSailingHud(statusObj)
 
                 // 4) Market Trade Advisor Banner
-                if (tradeAdvisorEnabled) {
+                if (remasterConfig.tradeAdvisorEnabled) {
                     val formatted = RemasterDialogs.formatTradeAdvice(NativeBridge.nativeGetMarketAdviceJson())
                     if (formatted != lastTradeAdviceText) {
                         lastTradeAdviceText = formatted
@@ -272,28 +261,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         val rolledBack = HotPatchManager.onAppBootStart(this)
         gamepadMapper = GamepadMapper(this)
+        remasterConfig = RemasterConfig(this)
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         stickKeyboardMode = prefs.getBoolean("stick_keyboard_mode", true)
         useDpadMode = prefs.getBoolean("use_dpad_mode", false)
         useVirtualGamepadMode = prefs.getBoolean("use_virtual_gamepad_mode", false)
-        tradeAdvisorEnabled = prefs.getBoolean("trade_advisor_enabled", true)
-        scenarioGuideEnabled = prefs.getBoolean("scenario_guide_enabled", true)
-        autoSailTrimEnabled = prefs.getBoolean("auto_sail_trim", false)
-        radarEnabled = prefs.getBoolean("radar_enabled", true)
-        safetySlowdownEnabled = prefs.getBoolean("safety_slowdown_enabled", true)
-        fontPreset = prefs.getInt("font_preset", HotPatchManager.FONT_PRESET_HYBRID).coerceIn(0, 2)
-        padAlphaPct = prefs.getInt("pad_alpha_pct", 100).coerceIn(35, 100)
-        portraitMode = prefs.getBoolean("portrait_mode", false)
         autoPortRingIdx = prefs.getInt("auto_port_ring_idx", 0).coerceIn(0, 2)
         trackpadMode = prefs.getBoolean("trackpad_mode", false)
         padVisible = prefs.getBoolean("pad_visible", true)
-        crispPixelMode = prefs.getBoolean("crisp_pixel_mode", true)
         bgmMuted = prefs.getBoolean("bgm_muted", false)
         bgmVolumePct = prefs.getInt("bgm_volume_pct", 80).coerceIn(0, 100)
         sfxVolumePct = prefs.getInt("sfx_volume_pct", 100).coerceIn(0, 100)
         showVirtualCursor = trackpadMode || !stickKeyboardMode
-        drawPaint.isFilterBitmap = !crispPixelMode
 
         applyRequestedOrientation()
 
@@ -302,18 +282,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         rootLayout = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
-        surfaceView = SurfaceView(this).apply {
-            holder.addCallback(this@MainActivity)
+        gameGlView = GameGlView(this).apply {
             setOnTouchListener { _, ev -> handleTouch(ev) }
         }
         rootLayout.addView(
-            surfaceView,
+            gameGlView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
 
+        buildSideCockpitHud(::dp)
         buildSailingHudBanner(::dp)
         buildTradeAdvisorBanner(::dp)
         buildContextualModalBar(::dp)
@@ -342,10 +322,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         applyStickModeUi()
         applyPadShapeUi()
         applyPadLayoutModeUi()
-        applyRemasterTogglesUi()
-        applyAutoSailTrimUi()
         applyPadVisibility()
-        applyPadAlpha()
+        applyRemasterConfig()
         applyLayoutForOrientation(isPortraitNow())
         applyAudioVolumes()
         setContentView(rootLayout)
@@ -359,18 +337,73 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         val localDir = File(filesDir, "dh4pk")
         if (findExeInDir(localDir) != null) {
-            startGame(localDir)
+            if (remasterConfig.askModeOnLaunch) {
+                statusLabel.visibility = View.GONE
+                RemasterSettingsDialog.showLaunchModeDialog(
+                    activity = this,
+                    config = remasterConfig,
+                    onConfigApplied = ::applyRemasterConfig
+                ) {
+                    hideSystemUi()
+                    startGame(localDir)
+                }
+            } else {
+                startGame(localDir)
+            }
         } else {
             HotPatchManager.onAppBootSucceeded(this)
             setDrawerExpanded(true)
         }
     }
 
+    private fun applyRemasterConfig() {
+        // 1) GPU Shader & Post-Processing
+        if (this::gameGlView.isInitialized) {
+            gameGlView.shaderMode = remasterConfig.shaderMode
+            gameGlView.vividColorEnabled = remasterConfig.vividColorEnabled
+            gameGlView.sceneAtmosphereEnabled = remasterConfig.sceneAtmosphereEnabled
+            gameGlView.requestRender()
+        }
+
+        // 2) Ambient Soundscape
+        ambientAudio.setConfig(remasterConfig.ambientAudioEnabled, remasterConfig.ambientVolumePct)
+
+        // 3) Live Font Preset
+        if (running.get() && remasterConfig.fontPreset != lastAppliedFontPreset) {
+            lastAppliedFontPreset = remasterConfig.fontPreset
+            try {
+                HotPatchManager.applyFontsAndTuning(this, remasterConfig.fontPreset)
+                forceRedraw.set(true)
+            } catch (_: Exception) {}
+        }
+
+        // 4) Auto-Sail Trim, Guide Button, Trade Banner, Contextual Bar, Cockpit HUD
+        if (running.get()) {
+            NativeBridge.nativeSetAutoSailTrim(remasterConfig.autoSailTrimEnabled)
+        }
+        applyAutoSailTrimUi()
+        applyRemasterTogglesUi()
+        if (!remasterConfig.tradeAdvisorEnabled && this::tradeAdvisorBanner.isInitialized) {
+            lastTradeAdviceText = null
+            tradeAdvisorBanner.visibility = View.GONE
+        }
+        if (!remasterConfig.sideCockpitEnabled && this::sideCockpitHud.isInitialized) {
+            sideCockpitHud.visibility = View.GONE
+        }
+        if (this::contextualModalBar.isInitialized) {
+            updateContextualModalBar(lastModalMode, lastBattleKind)
+        }
+
+        // 5) Pad Opacity & Orientation
+        applyPadAlpha()
+        applyRequestedOrientation()
+    }
+
     private fun isPortraitNow(): Boolean =
         resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
     private fun applyRequestedOrientation() {
-        requestedOrientation = if (portraitMode) {
+        requestedOrientation = if (remasterConfig.portraitMode) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         } else {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -389,6 +422,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         fun dp(v: Int): Int = (v * d).toInt()
         val portraitGameBottomPx = dp(42) + (resources.displayMetrics.widthPixels * 3 / 4)
 
+        if (this::sideCockpitHud.isInitialized && isPortrait) {
+            sideCockpitHud.visibility = View.GONE
+        }
         if (this::sailingHudBanner.isInitialized) {
             val lp = sailingHudBanner.layoutParams as? FrameLayout.LayoutParams
             if (lp != null) {
@@ -423,11 +459,101 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun applyPadAlpha() {
-        val a = (padAlphaPct / 100f).coerceIn(0.35f, 1.0f)
+        val a = (remasterConfig.padAlphaPct / 100f).coerceIn(0.35f, 1.0f)
         if (this::leftPadContainer.isInitialized) leftPadContainer.alpha = a
         if (this::rightPadContainer.isInitialized) rightPadContainer.alpha = a
         if (this::quickSaveBar.isInitialized) quickSaveBar.alpha = a
         if (this::contextualModalBar.isInitialized) contextualModalBar.alpha = a
+        if (this::sideCockpitHud.isInitialized) sideCockpitHud.alpha = a
+    }
+
+    /** Widescreen Top-Left Pillarbox Live Cockpit HUD (non-touch-blocking, Landscape only). */
+    private fun buildSideCockpitHud(dp: (Int) -> Int) {
+        sideCockpitHud = TextView(this).apply {
+            setTextColor(0xFFEAF6FF.toInt())
+            textSize = 9.5f
+            maxWidth = dp(132)
+            setLineSpacing(dp(1).toFloat(), 1.0f)
+            background = MobilePadUi.makeBg(this@MainActivity, 0xCC0A1624.toInt(), 0x99C8A85A.toInt(), radiusDp = 7f)
+            setPadding(dp(7), dp(4), dp(7), dp(4))
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+        rootLayout.addView(
+            sideCockpitHud,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ).apply {
+                topMargin = dp(38)
+                leftMargin = dp(6)
+            }
+        )
+    }
+
+    private fun windArrow8(angle256: Int): String {
+        if (angle256 < 0) return "-"
+        val idx = (((angle256 and 0xFF) + 16) / 32) and 7
+        return arrayOf("북↑", "북동↗", "동→", "남동↘", "남↓", "남서↙", "서←", "북서↖")[idx]
+    }
+
+    private fun formatCompactGold(gold: Long): String = when {
+        gold >= 100_000_000L -> String.format(Locale.US, "%.1f억G", gold / 100_000_000.0)
+        gold >= 10_000L -> String.format(Locale.US, "%d만G", gold / 10_000L)
+        else -> String.format(Locale.US, "%,dG", gold)
+    }
+
+    private fun updateSideCockpitHud(statusObj: JSONObject) {
+        if (!remasterConfig.sideCockpitEnabled || isPortraitNow()) {
+            if (sideCockpitHud.visibility != View.GONE) sideCockpitHud.visibility = View.GONE
+            return
+        }
+        val scene = statusObj.optString("scene", "")
+        if (scene != "port" && scene != "ocean" && scene != "battle") {
+            if (sideCockpitHud.visibility != View.GONE) sideCockpitHud.visibility = View.GONE
+            return
+        }
+
+        val gold = statusObj.optLong("gold", 0L)
+        val boomCount = statusObj.optInt("boomCount", 0)
+        val text = when (scene) {
+            "port" -> {
+                val pName = statusObj.optString("portName", "항구").ifEmpty { "항구" }
+                val boomStr = if (boomCount > 0) "🔥 유행 ${boomCount}곳" else "시세 안정"
+                "⚓ $pName\n💰 ${formatCompactGold(gold)} · $boomStr"
+            }
+            "ocean" -> {
+                val lat10 = statusObj.optInt("lat10", 0)
+                val lon10 = statusObj.optInt("lon10", 0)
+                val food = statusObj.optInt("food", -1)
+                val water = statusObj.optInt("water", -1)
+                val fatigue = statusObj.optInt("fatigue", -1)
+                val windDir = statusObj.optInt("windDir", -1)
+                val coord = if (lat10 != 0 || lon10 != 0) DiscoveryAtlas.formatCoord(lat10 / 10.0, lon10 / 10.0) else "해상"
+                val wStr = if (windDir >= 0) " · 💨${windArrow8(windDir)}" else ""
+                val sup = if (food >= 0 && water >= 0) "🍖${food} 💧${water} 😓${fatigue.coerceAtLeast(0)}" else "💰 ${formatCompactGold(gold)}"
+                "🧭 $coord$wStr\n$sup"
+            }
+            else -> {
+                val bKind = when (statusObj.optString("battleKind", "")) {
+                    "cannon" -> "💣 포격전"
+                    "boarding" -> "⚔ 백병전"
+                    "duel" -> "🗡 일기토"
+                    else -> "⚔ 해전"
+                }
+                val crew = statusObj.optInt("crew", -1)
+                val cStr = if (crew >= 0) "👥 선원 $crew · " else ""
+                "$bKind\n$cStr💰 ${formatCompactGold(gold)}"
+            }
+        }
+        if (sideCockpitHud.text.toString() != text) {
+            sideCockpitHud.text = text
+        }
+        if (sideCockpitHud.visibility != View.VISIBLE) {
+            sideCockpitHud.visibility = View.VISIBLE
+        }
     }
 
     /** Non-touch-blocking Top-Center Sailing Proximity Radar & Safety Guard HUD pill. */
@@ -472,13 +598,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val lon10 = statusObj.optInt("lon10", 0)
 
         val warnings = mutableListOf<String>()
-        if (food in 0..5) warnings.add("🍖식량 ${food}일")
-        if (water in 0..5) warnings.add("💧물 ${water}일")
-        if (fatigue >= 80) warnings.add("😓피로 $fatigue")
+        if (remasterConfig.safetySlowdownEnabled) {
+            if (food in 0..5) warnings.add("🍖식량 ${food}일")
+            if (water in 0..5) warnings.add("💧물 ${water}일")
+            if (fatigue >= 80) warnings.add("😓피로 $fatigue")
+        }
 
         if (warnings.isNotEmpty()) {
             val alertKey = warnings.joinToString("|")
-            if (safetySlowdownEnabled && speedMult > 1 && alertKey != lastSafetyAlertKey) {
+            if (speedMult > 1 && alertKey != lastSafetyAlertKey) {
                 setSpeedMult(1, "안전 감속 1x (${warnings.joinToString(" · ")})")
             }
             lastSafetyAlertKey = alertKey
@@ -486,7 +614,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             lastSafetyAlertKey = ""
         }
 
-        val radarText = if (radarEnabled && scene == "ocean" && (lat10 != 0 || lon10 != 0)) {
+        val radarText = if (remasterConfig.radarEnabled && scene == "ocean" && (lat10 != 0 || lon10 != 0)) {
             val hit = DiscoveryAtlas.findNearest(lat10 / 10.0, lon10 / 10.0, 7.0)
             if (hit != null) {
                 val icon = when (hit.entry.kind) {
@@ -582,7 +710,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun updateContextualModalBar(modal: String, battleKind: String = "none") {
         lastModalMode = modal
         contextualModalBar.removeAllViews()
-        if (modal == "none" || modal.isEmpty()) {
+        if (!remasterConfig.contextualBarEnabled || modal == "none" || modal.isEmpty()) {
             contextualModalBar.visibility = View.GONE
             return
         }
@@ -1023,7 +1151,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             minHeightDp = 28,
             padHDp = 3,
             padVDp = 2,
-            onClick = { setAutoSailTrim(!autoSailTrimEnabled) }
+            onClick = { setAutoSailTrim(!remasterConfig.autoSailTrimEnabled) }
         )
         addPairTo(leftFuncSection, sailLeftBtn, autoSailTrimBtn, gapDp = 5)
         leftPadContainer.addView(leftFuncSection)
@@ -1399,26 +1527,26 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         }
 
+        val remasterCenterBtn = MobilePadUi.makePadButton(
+            this,
+            label = "🎛 리마스터 설정",
+            bgColor = 0xDD1A3B48.toInt(),
+            pressedColor = 0xEE2C7A8C.toInt(),
+            strokeColor = 0xFFE8C860.toInt(),
+            textSizeSp = 9.5f,
+            minWidthDp = 106,
+            minHeightDp = 28,
+            padHDp = 3,
+            padVDp = 2,
+            onClick = { openRemasterSettings() }
+        )
+
         drawerPadToggleBtn = makeItem(if (padVisible) "패드ON" else "패드OFF") { setPadVisible(!padVisible) }
         drawerSpeedBtn = makeItem("배속${speedMult}x") { cycleSpeed() }
         drawerTouchModeBtn = makeItem(if (trackpadMode) "커서터치" else "직접터치") { setTouchMode(!trackpadMode) }
         val worldDashBtn = makeItem("세계현황") { openWorldDashboard() }
-        drawerTradeAdvisorBtn = makeItem(if (tradeAdvisorEnabled) "시세ON" else "시세OFF") {
-            setTradeAdvisorEnabled(!tradeAdvisorEnabled)
-        }
-        drawerGuideBtn = makeItem(if (scenarioGuideEnabled) "공략ON" else "공략OFF") {
-            setScenarioGuideEnabled(!scenarioGuideEnabled)
-        }
-        drawerAutoSailTrimBtn = makeItem(if (autoSailTrimEnabled) "자동돛ON" else "자동돛OFF") {
-            setAutoSailTrim(!autoSailTrimEnabled)
-        }
         drawerPadLayoutBtn = makeItem(if (useVirtualGamepadMode) "가상패드" else "기능패드") {
             setVirtualGamepadMode(!useVirtualGamepadMode)
-        }
-
-        val displayPadBtn = makeItem("화면/패드") {
-            setDrawerExpanded(false)
-            showDisplayAndPadDialog()
         }
         val keyMapBtn = makeItem("키매핑") {
             setDrawerExpanded(false)
@@ -1443,11 +1571,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             openSafFolderPicker()
         }
 
+        drawerDropdown.addView(
+            remasterCenterBtn,
+            LinearLayout.LayoutParams(dp(106), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(4)
+            }
+        )
         addMenuRow(drawerPadToggleBtn, drawerSpeedBtn)
         addMenuRow(drawerTouchModeBtn, worldDashBtn)
-        addMenuRow(drawerTradeAdvisorBtn, drawerGuideBtn)
-        addMenuRow(drawerAutoSailTrimBtn, drawerPadLayoutBtn)
-        addMenuRow(displayPadBtn, keyMapBtn)
+        addMenuRow(drawerPadLayoutBtn, keyMapBtn)
         addMenuRow(audioBtn, notesBtn)
         addMenuRow(updateBtn, folderBtn, last = true)
 
@@ -1466,6 +1598,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 Gravity.TOP or Gravity.END
             )
         )
+    }
+
+    private fun openRemasterSettings() {
+        setDrawerExpanded(false)
+        releaseAllInputs()
+        RemasterSettingsDialog.showControlCenter(this, remasterConfig, ::applyRemasterConfig) {
+            hideSystemUi()
+        }
     }
 
     private fun openPortQuickActions() {
@@ -1500,7 +1640,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         drawerToggleBtn.text = if (expanded) "✕ 닫기" else "⚙ 메뉴"
         if (this::contextualModalBar.isInitialized) {
             contextualModalBar.visibility =
-                if (!expanded && lastModalMode != "none" && lastModalMode.isNotEmpty()) View.VISIBLE else View.GONE
+                if (!expanded && remasterConfig.contextualBarEnabled && lastModalMode != "none" && lastModalMode.isNotEmpty()) View.VISIBLE else View.GONE
         }
     }
 
@@ -1532,38 +1672,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
-    private fun setTradeAdvisorEnabled(enabled: Boolean) {
-        tradeAdvisorEnabled = enabled
-        if (!enabled) {
-            lastTradeAdviceText = null
-            tradeAdvisorBanner.visibility = View.GONE
-        }
-        applyRemasterTogglesUi()
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putBoolean("trade_advisor_enabled", enabled).apply()
-        Toast.makeText(this, "교역소 시세/추천도시 안내: ${if (enabled) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun setScenarioGuideEnabled(enabled: Boolean) {
-        scenarioGuideEnabled = enabled
-        applyRemasterTogglesUi()
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putBoolean("scenario_guide_enabled", enabled).apply()
-        Toast.makeText(this, "동료 위치/이벤트 공략: ${if (enabled) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
-    }
-
     private fun applyRemasterTogglesUi() {
-        drawerTradeAdvisorBtn.text = if (tradeAdvisorEnabled) "시세ON" else "시세OFF"
-        drawerGuideBtn.text = if (scenarioGuideEnabled) "공략ON" else "공략OFF"
-        guideQuickBtn.visibility = if (scenarioGuideEnabled) View.VISIBLE else View.INVISIBLE
+        if (this::guideQuickBtn.isInitialized) {
+            guideQuickBtn.visibility = if (remasterConfig.scenarioGuideEnabled) View.VISIBLE else View.INVISIBLE
+        }
     }
 
     private fun setAutoSailTrim(enabled: Boolean) {
-        autoSailTrimEnabled = enabled
+        remasterConfig.autoSailTrimEnabled = enabled
+        remasterConfig.save()
         NativeBridge.nativeSetAutoSailTrim(enabled)
         applyAutoSailTrimUi()
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putBoolean("auto_sail_trim", enabled).apply()
         Toast.makeText(
             this,
             if (enabled) "수동항해 자동 돛 조정: ON (풍향 자동 추적)" else "수동항해 자동 돛 조정: OFF",
@@ -1572,13 +1691,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun applyAutoSailTrimUi() {
-        autoSailTrimBtn.text = if (autoSailTrimEnabled) "자동돛 ON" else "자동돛"
+        if (!this::autoSailTrimBtn.isInitialized) return
+        val enabled = remasterConfig.autoSailTrimEnabled
+        autoSailTrimBtn.text = if (enabled) "자동돛 ON" else "자동돛"
         autoSailTrimBtn.background = MobilePadUi.makeBg(
             this,
-            if (autoSailTrimEnabled) 0xDD14585A.toInt() else 0xAA162E34.toInt(),
-            if (autoSailTrimEnabled) 0xFF68F0E0.toInt() else 0xBB58A8B0.toInt()
+            if (enabled) 0xDD14585A.toInt() else 0xAA162E34.toInt(),
+            if (enabled) 0xFF68F0E0.toInt() else 0xBB58A8B0.toInt()
         )
-        drawerAutoSailTrimBtn.text = if (autoSailTrimEnabled) "자동돛ON" else "자동돛OFF"
     }
 
     private fun setStickKeyboardMode(enabled: Boolean) {
@@ -1643,166 +1763,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("trackpad_mode", useTrackpad).apply()
         forceRedraw.set(true)
-    }
-
-    private fun setCrispPixelMode(crisp: Boolean) {
-        crispPixelMode = crisp
-        drawPaint.isFilterBitmap = !crisp
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putBoolean("crisp_pixel_mode", crisp).apply()
-        forceRedraw.set(true)
-    }
-
-    private fun setFontPreset(preset: Int) {
-        fontPreset = preset.coerceIn(0, 2)
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putInt("font_preset", fontPreset).apply()
-        if (running.get()) {
-            try {
-                HotPatchManager.applyFontsAndTuning(this, fontPreset)
-                forceRedraw.set(true)
-            } catch (_: Exception) {}
-        }
-        Toast.makeText(this, "폰트 프리셋: ${HotPatchManager.fontPresetLabel(fontPreset)}", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun showDisplayAndPadDialog() {
-        releaseAllInputs()
-        val d = resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
-
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-        }
-
-        // 1) Font Preset Switcher (Live)
-        box.addView(TextView(this).apply {
-            text = "🔤 폰트 스타일 (실시간 즉시 전환)"
-            textSize = 13.5f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(4))
-        })
-        val fontGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        val rHybrid = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "하이브리드 — 메뉴/도시 12px 픽셀 + 대화/금액 16px 고딕 (추천)"
-            textSize = 12f
-        }
-        val rPixel = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "전체 픽셀 — 클래식 레트로 도트 감성 (Galmuri11)"
-            textSize = 12f
-        }
-        val rGothic = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "전체 고딕 — 부드러운 안티앨리어싱 (나눔바른고딕)"
-            textSize = 12f
-        }
-        fontGroup.addView(rHybrid)
-        fontGroup.addView(rPixel)
-        fontGroup.addView(rGothic)
-        fontGroup.check(
-            when (fontPreset) {
-                HotPatchManager.FONT_PRESET_PIXEL -> rPixel.id
-                HotPatchManager.FONT_PRESET_GOTHIC -> rGothic.id
-                else -> rHybrid.id
-            }
-        )
-        fontGroup.setOnCheckedChangeListener { _, checkedId ->
-            val next = when (checkedId) {
-                rPixel.id -> HotPatchManager.FONT_PRESET_PIXEL
-                rGothic.id -> HotPatchManager.FONT_PRESET_GOTHIC
-                else -> HotPatchManager.FONT_PRESET_HYBRID
-            }
-            if (next != fontPreset) setFontPreset(next)
-        }
-        box.addView(fontGroup)
-
-        // 2) Pad Opacity Slider (35%..100%)
-        val alphaLabel = TextView(this).apply {
-            text = "🎚 패드 투명도: $padAlphaPct%"
-            textSize = 13.5f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(12), 0, dp(4))
-        }
-        val alphaBar = SeekBar(this).apply {
-            max = 65 // 35..100
-            progress = (padAlphaPct - 35).coerceIn(0, 65)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    padAlphaPct = (value + 35).coerceIn(35, 100)
-                    alphaLabel.text = "🎚 패드 투명도: $padAlphaPct%"
-                    applyPadAlpha()
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                        .putInt("pad_alpha_pct", padAlphaPct).apply()
-                }
-            })
-        }
-        box.addView(alphaLabel)
-        box.addView(alphaBar)
-
-        // 3) Screen & Sailing Convenience CheckBoxes
-        box.addView(TextView(this).apply {
-            text = "📱 화면 · 항해 편의 설정"
-            textSize = 13.5f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(12), 0, dp(4))
-        })
-
-        val cbPortrait = CheckBox(this).apply {
-            text = "세로 한손 모드 (상단 4:3 게임화면 · 하단 양손/한손 패드)"
-            textSize = 12.5f
-            isChecked = portraitMode
-            setOnCheckedChangeListener { _, checked ->
-                portraitMode = checked
-                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                    .putBoolean("portrait_mode", checked).apply()
-                applyRequestedOrientation()
-            }
-        }
-        val cbCrisp = CheckBox(this).apply {
-            text = "선명한 픽셀 스케일링 (도트 선명화)"
-            textSize = 12.5f
-            isChecked = crispPixelMode
-            setOnCheckedChangeListener { _, checked -> setCrispPixelMode(checked) }
-        }
-        val cbRadar = CheckBox(this).apply {
-            text = "항해 중 발견물·보물 근접 레이더 표시"
-            textSize = 12.5f
-            isChecked = radarEnabled
-            setOnCheckedChangeListener { _, checked ->
-                radarEnabled = checked
-                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                    .putBoolean("radar_enabled", checked).apply()
-            }
-        }
-        val cbSafety = CheckBox(this).apply {
-            text = "식량·물 부족 / 피로 80+ / 해전 돌입 시 자동 1x 감속"
-            textSize = 12.5f
-            isChecked = safetySlowdownEnabled
-            setOnCheckedChangeListener { _, checked ->
-                safetySlowdownEnabled = checked
-                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                    .putBoolean("safety_slowdown_enabled", checked).apply()
-            }
-        }
-        box.addView(cbPortrait)
-        box.addView(cbCrisp)
-        box.addView(cbRadar)
-        box.addView(cbSafety)
-
-        val scroll = ScrollView(this).apply { addView(box) }
-        AlertDialog.Builder(this)
-            .setTitle("화면 · 폰트 · 패드 설정")
-            .setView(scroll)
-            .setPositiveButton("닫기", null)
-            .setOnDismissListener { hideSystemUi() }
-            .show()
     }
 
     private fun setPadVisible(visible: Boolean) {
@@ -2150,7 +2110,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         Thread {
             try {
                 val ok = NativeBridge.nativeLoadState(target.absolutePath)
-                if (ok) NativeBridge.nativeSetAutoSailTrim(autoSailTrimEnabled)
+                if (ok) NativeBridge.nativeSetAutoSailTrim(remasterConfig.autoSailTrimEnabled)
                 forceRedraw.set(true)
                 if (!isFinishing && !isDestroyed) {
                     runOnUiThread {
@@ -2404,14 +2364,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         try {
-            HotPatchManager.applyFontsAndTuning(this, fontPreset)
+            lastAppliedFontPreset = remasterConfig.fontPreset
+            HotPatchManager.applyFontsAndTuning(this, remasterConfig.fontPreset)
         } catch (_: Exception) {
             Toast.makeText(this, "Font load warning", Toast.LENGTH_SHORT).show()
         }
         HotPatchManager.onAppBootSucceeded(this)
 
         applyAudioVolumes()
-        NativeBridge.nativeSetAutoSailTrim(autoSailTrimEnabled)
+        ambientAudio.setConfig(remasterConfig.ambientAudioEnabled, remasterConfig.ambientVolumePct)
+        ambientAudio.setPaused(false)
+        NativeBridge.nativeSetAutoSailTrim(remasterConfig.autoSailTrimEnabled)
         updateContextualModalBar("none")
         running.set(true)
         paused.set(false)
@@ -2421,7 +2384,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun onHotPatchApplied() {
         if (running.get()) {
             try {
-                HotPatchManager.applyFontsAndTuning(this, fontPreset)
+                lastAppliedFontPreset = remasterConfig.fontPreset
+                HotPatchManager.applyFontsAndTuning(this, remasterConfig.fontPreset)
                 forceRedraw.set(true)
             } catch (_: Exception) {}
         }
@@ -2487,27 +2451,80 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun playBgmTrack(track: Int) {
         if (track == currentBgmTrack && mediaPlayer?.isPlaying == true) return
-        stopBgm()
         val dir = gameDir ?: return
         val bgmDir = File(dir, "bgm")
         val targetName = String.format("Track%02d.mp3", track)
         val file = bgmDir.listFiles()?.firstOrNull { it.name.equals(targetName, ignoreCase = true) } ?: return
+
+        val oldPlayer = mediaPlayer
+        mediaPlayer = null
+        currentBgmTrack = -1
+        val token = ++bgmFadeToken
+        val targetGain = if (bgmMuted) 0f else (bgmVolumePct / 100f).coerceIn(0f, 1f)
+        val useCrossfade = remasterConfig.bgmCrossfadeEnabled && !bgmMuted && targetGain > 0.01f
+
+        if (oldPlayer != null) {
+            if (useCrossfade) {
+                fadeOutAndRelease(oldPlayer, targetGain)
+            } else {
+                try { oldPlayer.stop(); oldPlayer.release() } catch (_: Exception) {}
+            }
+        }
+
         try {
-            val bgmGain = if (bgmMuted) 0f else (bgmVolumePct / 100f).coerceIn(0f, 1f)
-            mediaPlayer = MediaPlayer().apply {
+            val nextPlayer = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
                 isLooping = true
-                setVolume(bgmGain, bgmGain)
+                val initGain = if (useCrossfade) 0.02f else targetGain
+                setVolume(initGain, initGain)
                 prepare()
                 if (!bgmMuted) start()
             }
+            mediaPlayer = nextPlayer
             currentBgmTrack = track
+            if (useCrossfade) {
+                fadeInPlayer(nextPlayer, token)
+            }
         } catch (_: Exception) {
             stopBgm()
         }
     }
 
+    private fun fadeOutAndRelease(mp: MediaPlayer, startGain: Float) {
+        val steps = 8
+        for (i in 1..steps) {
+            uiHandler.postDelayed({
+                try {
+                    if (i < steps) {
+                        val g = startGain * (1f - i.toFloat() / steps.toFloat())
+                        mp.setVolume(g, g)
+                    } else {
+                        mp.stop()
+                        mp.release()
+                    }
+                } catch (_: Exception) {
+                    try { mp.release() } catch (_: Exception) {}
+                }
+            }, i * 50L)
+        }
+    }
+
+    private fun fadeInPlayer(mp: MediaPlayer, token: Int) {
+        val steps = 9
+        for (i in 1..steps) {
+            uiHandler.postDelayed({
+                if (token != bgmFadeToken || mp !== mediaPlayer) return@postDelayed
+                try {
+                    val maxG = if (bgmMuted) 0f else (bgmVolumePct / 100f).coerceIn(0f, 1f)
+                    val g = maxG * (i.toFloat() / steps.toFloat())
+                    mp.setVolume(g, g)
+                } catch (_: Exception) {}
+            }, i * 50L)
+        }
+    }
+
     private fun stopBgm() {
+        bgmFadeToken++
         try {
             mediaPlayer?.stop()
             mediaPlayer?.release()
@@ -2517,57 +2534,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun renderFrame() {
-        val holder = surfaceView.holder
-        if (!holder.surface.isValid) return
-        val fw = NativeBridge.nativeGetFbWidth().coerceAtLeast(1)
-        val fh = NativeBridge.nativeGetFbHeight().coerceAtLeast(1)
-        var bmp = gameBitmap
-        if (bmp == null || bmp.width != fw || bmp.height != fh) {
-            bmp?.recycle()
-            bmp = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888)
-            gameBitmap = bmp
-        }
-        if (!NativeBridge.nativeBlitToBitmap(bmp)) return
-
-        val canvas: Canvas = holder.lockCanvas() ?: return
-        try {
-            canvas.drawColor(Color.BLACK)
-            val cw = canvas.width.toFloat()
-            val ch = canvas.height.toFloat()
-            val scale = minOf(cw / fw.toFloat(), ch / fh.toFloat())
-            val drawW = fw * scale
-            val drawH = fh * scale
-            val left = (cw - drawW) * 0.5f
-            val top = if (cw < ch) {
-                // Portrait One-Hand mode: pin 4:3 game viewport right below top quick bar
-                (42f * resources.displayMetrics.density).coerceAtMost((ch - drawH).coerceAtLeast(0f))
-            } else {
-                (ch - drawH) * 0.5f
-            }
-            drawLeft = left
-            drawTop = top
-            drawWidth = drawW
-            drawHeight = drawH
-            srcRect.set(0, 0, fw, fh)
-            dstRect.set(left, top, left + drawW, top + drawH)
-            canvas.drawBitmap(bmp, srcRect, dstRect, drawPaint)
-
-            if (showVirtualCursor) {
-                val sx = left + (cursorX / fw.toFloat()) * drawW
-                val sy = top + (cursorY / fh.toFloat()) * drawH
-                MobilePadUi.drawVirtualCursor(canvas, sx, sy, scale, virtualLeftDown)
-            }
-        } finally {
-            holder.unlockCanvasAndPost(canvas)
-        }
+        gameGlView.showCursor = showVirtualCursor
+        gameGlView.cursorX = cursorX
+        gameGlView.cursorY = cursorY
+        gameGlView.cursorPressed = virtualLeftDown
+        gameGlView.updateFrameFromNative()
     }
 
     private fun handleTouch(ev: MotionEvent): Boolean {
         if (drawerExpanded && ev.actionMasked == MotionEvent.ACTION_DOWN) {
             setDrawerExpanded(false)
         }
-        val dw = drawWidth
-        val dh = drawHeight
+        val dw = gameGlView.drawWidth
+        val dh = gameGlView.drawHeight
         if (dw <= 1f || dh <= 1f) return false
         val fw = NativeBridge.nativeGetFbWidth().coerceAtLeast(1)
         val fh = NativeBridge.nativeGetFbHeight().coerceAtLeast(1)
@@ -2628,8 +2607,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return true
         }
 
-        val gx = (((ev.x - drawLeft) / dw) * fw).toInt().coerceIn(0, fw - 1)
-        val gy = (((ev.y - drawTop) / dh) * fh).toInt().coerceIn(0, fh - 1)
+        val gx = (((ev.x - gameGlView.drawLeft) / dw) * fw).toInt().coerceIn(0, fw - 1)
+        val gy = (((ev.y - gameGlView.drawTop) / dh) * fh).toInt().coerceIn(0, fh - 1)
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 cursorX = gx.toFloat(); cursorY = gy.toFloat()
@@ -2685,7 +2664,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             Dk4Action.AUTO_SAIL_MENU -> if (down) openAutoSailPicker()
             Dk4Action.SCENARIO_GUIDE -> if (down) openScenarioGuide()
             Dk4Action.WORLD_DASHBOARD -> if (down) openWorldDashboard()
-            Dk4Action.TOGGLE_AUTO_SAIL_TRIM -> if (down) setAutoSailTrim(!autoSailTrimEnabled)
+            Dk4Action.TOGGLE_AUTO_SAIL_TRIM -> if (down) setAutoSailTrim(!remasterConfig.autoSailTrimEnabled)
             Dk4Action.MODAL_CONFIRM -> if (down) NativeBridge.nativeModalAction(1)
             Dk4Action.CYCLE_SPEED -> if (down) cycleSpeed()
             Dk4Action.TOGGLE_STICK_MODE -> if (down) {
@@ -2784,12 +2763,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         gameThread?.join(500)
         gameThread = null
         stopBgm()
+        ambientAudio.setPaused(true)
     }
 
     override fun onPause() {
         super.onPause()
         releaseAllInputs()
         paused.set(true)
+        if (this::gameGlView.isInitialized) gameGlView.onPause()
+        ambientAudio.setPaused(true)
         NativeBridge.nativeSetAudioPaused(true)
         mediaPlayer?.pause()
         if (running.get()) {
@@ -2800,8 +2782,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         hideSystemUi()
+        if (this::gameGlView.isInitialized) gameGlView.onResume()
         paused.set(false)
         forceRedraw.set(true)
+        ambientAudio.setPaused(false)
         NativeBridge.nativeSetAudioPaused(false)
         applyAudioVolumes()
     }
@@ -2810,18 +2794,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         uiHandler.removeCallbacks(remasterPollRunnable)
         releaseAllInputs()
         stopGameLoop()
-        gameBitmap?.recycle()
-        gameBitmap = null
+        ambientAudio.stop()
+        if (this::gameGlView.isInitialized) gameGlView.releaseBitmap()
         super.onDestroy()
     }
-
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        forceRedraw.set(true)
-    }
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        forceRedraw.set(true)
-    }
-
-    override fun surfaceDestroyed(holder: SurfaceHolder) {}
 }

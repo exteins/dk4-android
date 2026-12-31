@@ -739,17 +739,19 @@ void Dk4Runner::installRemasterHooks() {
     static const uint8_t kSigSailDraw[] = {0x8A, 0x53, 0x18, 0xD1, 0xF8};
     if (matchSig(mem_, kHookSailDraw, kSigSailDraw, sizeof(kSigSailDraw))) {
         cpu_.addEipHook(kHookSailDraw, [this](X86Cpu& c) -> bool {
-            if (!auto_sail_trim_ || isSubMenuOpen()) return false;
             uint32_t flagship = c.regs[EBX];
             uint32_t widget = c.regs[ESI];
             if (!flagship || !widget || !mem_.isValidRange(flagship, 0x20u) || !mem_.isValidRange(widget, 0x38u)) {
                 return false;
             }
             int32_t wind_str = static_cast<int32_t>(mem_.read32(widget + 0x30u));
-            if (wind_str <= 0) return false;
-
             uint8_t ship_hdg = mem_.read8(flagship + 0x18u);
             uint8_t wind_ang = mem_.read8(widget + 0x2Cu);
+            live_ship_heading_ = static_cast<int>(ship_hdg);
+            live_wind_angle_ = static_cast<int>(wind_ang);
+            live_wind_str_ = wind_str;
+
+            if (!auto_sail_trim_ || isSubMenuOpen() || wind_str <= 0) return false;
             int rel_wind = static_cast<int>(static_cast<int8_t>(wind_ang - ship_hdg));
             int target_rel = std::clamp(rel_wind / 2, -0x3F, 0x3F);
 
@@ -1276,6 +1278,19 @@ std::string Dk4Runner::getGameStatusJson() const {
         }
     }
     int cur_port = currentPortId();
+    int player_force_id = kProtagForceIds[protag_id];
+    uint32_t player_gold = mem_.read32(kForceBase + static_cast<uint32_t>(player_force_id) * kForceStride + 0x08u);
+
+    int boom_count = 0;
+    for (int c = 0; c < kCityCount; ++c) {
+        uint32_t cl = kCityLiveBase + static_cast<uint32_t>(c) * kCityLiveStride;
+        int b1 = static_cast<int>(mem_.read8(cl + 0x68u));
+        int b2 = static_cast<int>(mem_.read8(cl + 0x6Au));
+        if ((b1 >= 0 && b1 < kGoodCount) || (b2 >= 0 && b2 < kGoodCount)) {
+            ++boom_count;
+        }
+    }
+
     std::ostringstream os;
     os << "{\"scene\":\"" << scene << "\""
        << ",\"modal\":\"" << modal << "\""
@@ -1285,12 +1300,17 @@ std::string Dk4Runner::getGameStatusJson() const {
        << ",\"winY\":" << win_y
        << ",\"portId\":" << cur_port
        << ",\"portName\":\"" << jsonEscape(readCityName(mem_, cur_port)) << "\""
+       << ",\"gold\":" << player_gold
+       << ",\"boomCount\":" << boom_count
        << ",\"lat10\":" << lat_x10
        << ",\"lon10\":" << lon_x10
        << ",\"food\":" << out_food
        << ",\"water\":" << out_water
        << ",\"crew\":" << out_crew
        << ",\"fatigue\":" << out_fatigue
+       << ",\"windDir\":" << live_wind_angle_
+       << ",\"windStr\":" << live_wind_str_
+       << ",\"shipHdg\":" << live_ship_heading_
        << ",\"inMarket\":" << (isInMarketTrade() ? "true" : "false")
        << ",\"subMenu\":" << (isSubMenuOpen() ? "true" : "false")
        << ",\"autoSailTrim\":" << (auto_sail_trim_ ? "true" : "false") << "}";

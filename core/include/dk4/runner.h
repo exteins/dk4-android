@@ -111,11 +111,14 @@ private:
     // Auto-sail trim (자동 돛 조정)
     bool auto_sail_trim_ = false;
 
-    // Live Ocean Status Widget observer state (0x004A4D4F)
+    // Live Ocean Status & Sail Widget observer state
     int live_food_ = -1;
     int live_water_ = -1;
     int live_crew_ = -1;
     int live_fatigue_ = 0;
+    int live_wind_angle_ = -1;
+    int live_wind_str_ = 0;
+    int live_ship_heading_ = 0;
     uint64_t live_ocean_status_frame_ = 0;
 
     // Last hovered MarketTrade specialty slot (0..4) for 1-tap Buy Max

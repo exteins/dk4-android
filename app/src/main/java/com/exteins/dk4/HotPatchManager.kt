@@ -20,7 +20,7 @@ object HotPatchManager {
      * incompatibly with older APKs. Minor releases keeping the same NATIVE_ABI_VERSION
      * can be applied directly via lightweight hot-patch ZIPs without reinstalling the APK.
      */
-    const val NATIVE_ABI_VERSION = 2
+    const val NATIVE_ABI_VERSION = 3
 
     const val FONT_REGULAR = "NanumBarunGothic.ttf"
     const val FONT_BOLD = "NanumBarunGothicBold.ttf"
