@@ -66,6 +66,10 @@ class RemasterConfig(private val context: Context) {
     var extendedDiscoveryEnabled: Boolean = true
     var discoveryCoordHintEnabled: Boolean = false
 
+    // Pillar 4: Phase 3 Strategy Hub & Tactical Sea Battle HUD
+    var strategyHubEnabled: Boolean = true
+    var tacticalBattleHudEnabled: Boolean = true
+
     // Controls & Display
     var padAlphaPct: Int = 100
     var portraitMode: Boolean = false
@@ -105,6 +109,9 @@ class RemasterConfig(private val context: Context) {
         extendedDiscoveryEnabled = p.getBoolean("extended_discovery_enabled", true)
         discoveryCoordHintEnabled = p.getBoolean("discovery_coord_hint_enabled", false)
 
+        strategyHubEnabled = p.getBoolean("strategy_hub_enabled", true)
+        tacticalBattleHudEnabled = p.getBoolean("tactical_battle_hud_enabled", true)
+
         padAlphaPct = p.getInt("pad_alpha_pct", 100).coerceIn(35, 100)
         portraitMode = p.getBoolean("portrait_mode", false)
     }
@@ -130,12 +137,14 @@ class RemasterConfig(private val context: Context) {
             .putBoolean("auto_port_save_enabled", autoPortSaveEnabled)
             .putBoolean("extended_discovery_enabled", extendedDiscoveryEnabled)
             .putBoolean("discovery_coord_hint_enabled", discoveryCoordHintEnabled)
+            .putBoolean("strategy_hub_enabled", strategyHubEnabled)
+            .putBoolean("tactical_battle_hud_enabled", tacticalBattleHudEnabled)
             .putInt("pad_alpha_pct", padAlphaPct)
             .putBoolean("portrait_mode", portraitMode)
             .apply()
     }
 
-    /** ✨ Full Remaster Mode: GPU shader + vivid tone + atmosphere + ambient audio + 210+ discovery + live cockpit + all QoL. */
+    /** ✨ Full Remaster Mode: GPU shader + vivid tone + atmosphere + ambient audio + 210+ discovery + strategy hub + tactical battle HUD. */
     fun applyRemasterPreset() {
         activeModePreset = MODE_REMASTER
         shaderMode = SHADER_CAS_SHARP
@@ -152,6 +161,8 @@ class RemasterConfig(private val context: Context) {
         contextualBarEnabled = true
         autoPortSaveEnabled = true
         extendedDiscoveryEnabled = true
+        strategyHubEnabled = true
+        tacticalBattleHudEnabled = true
         save()
     }
 
@@ -172,6 +183,8 @@ class RemasterConfig(private val context: Context) {
         autoPortSaveEnabled = true
         extendedDiscoveryEnabled = false
         discoveryCoordHintEnabled = false
+        strategyHubEnabled = true
+        tacticalBattleHudEnabled = false
         save()
     }
 
@@ -193,6 +206,8 @@ class RemasterConfig(private val context: Context) {
         autoPortSaveEnabled = false
         extendedDiscoveryEnabled = false
         discoveryCoordHintEnabled = false
+        strategyHubEnabled = false
+        tacticalBattleHudEnabled = false
         save()
     }
 }

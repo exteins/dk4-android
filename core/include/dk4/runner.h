@@ -49,11 +49,13 @@ public:
     bool isInMarketTrade() const;
     int currentPortId() const;
 
-    // v0.6.0 / v0.9.0 Remaster live RAM readers (JSON UTF-8)
+    // v0.6.0 / v0.9.0 / v1.2.0 Remaster live RAM readers (JSON UTF-8)
     std::string getMarketAdviceJson() const;
     std::string getConnectedCitiesJson() const;
     std::string getScenarioGuideJson() const;
     std::string getWorldDashboardJson() const;
+    std::string getTradeRoutesJson() const;
+    std::string getFleetCommandJson() const;
     std::string getGameStatusJson() const;
 
     // v0.6.0 / v0.7.0 / v0.9.0 Port quick-actions, auto-sail, auto-sail-trim & modals

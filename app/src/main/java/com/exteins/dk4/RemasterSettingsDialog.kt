@@ -76,7 +76,7 @@ object RemasterSettingsDialog {
 
         val remasterCard = makeModeCard(
             title = "✨ 리마스터 모드 (추천)",
-            desc = "• GPU 선명 업스케일 셰이더(CAS) + 항해 색감·분위기 보정\n• 파도·항구·해전 동적 환경음 + BGM 크로스페이드\n• 210종 확장 대발견물·주점 소문·항구 보고 보상 + 라이브 계기판·전 편의기능 ON",
+            desc = "• GPU 선명 업스케일(CAS) · 색감·분위기 보정 · 파도/항구/해전 환경음\n• 210종 확장 대발견물 · 주점 소문 · 항구 보고 보상\n• 황금항로·지방함대·항해사 A/B·장비 도감 + 전술 해전 HUD 전부 ON",
             bgColor = 0xFFE6F4FF.toInt(),
             titleColor = 0xFF0E4A8A.toInt()
         ) {
@@ -364,8 +364,16 @@ object RemasterSettingsDialog {
                     addToggle("확장 대발견물 · 주점 소문 · 항구 길드 보고 보상 (210종)", config.extendedDiscoveryEnabled) {
                         config.extendedDiscoveryEnabled = it
                     }
-                    addToggle("미발견 대발견물 좌표 스포일러 표시 (OFF 시 소문 추리)", config.discoveryCoordHintEnabled) {
+                    addToggle("미발견 대발견물 · 숨겨진 장비 좌표 스포일러 표시 (OFF 시 추리)", config.discoveryCoordHintEnabled) {
                         config.discoveryCoordHintEnabled = it
+                    }
+
+                    addHeader("⚔ 전략 본부 · 전술 해전 HUD")
+                    addToggle("전술 해전 오버레이 HUD (아군·적군 함선 내구도/선원 비교)", config.tacticalBattleHudEnabled) {
+                        config.tacticalBattleHudEnabled = it
+                    }
+                    addToggle("전략 본부 메뉴 표시 (황금항로·지방함대·항해사 A/B·장비 도감)", config.strategyHubEnabled) {
+                        config.strategyHubEnabled = it
                     }
 
                     addHeader("⚓ 항해 · 편의 · 세이브 자동화")

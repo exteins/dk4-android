@@ -33,7 +33,14 @@ constexpr uint32_t kActiveScenePtr   = 0x0058E6C0u;
 constexpr uint32_t kActiveProtagVa   = 0x0058E6C8u; // 0..6 verified from 0x0045F9C0
 
 constexpr uint32_t kFleetMgrBase     = 0x0059E658u; // player_fleet[idx] at +idx*120, pos at +0x38/+0x3C
+constexpr uint32_t kFleetArrBase     = 0x0059E65Cu; // 69 fleets, stride 0x78 (ships at +0x10+s*8, wx=+0x34, wy=+0x38)
+constexpr uint32_t kFleetStride      = 0x78u;
+constexpr int      kFleetCount       = 69;
 constexpr uint32_t kSailRelAngleVa   = 0x005A06C9u; // 0x0059E658 + 0x206C + 5
+
+constexpr uint32_t kItemBase         = 0x005A2868u; // 208 items, stride 0x38 (name +0x08, cat +0x23, price +0x24, wx/wy +0x28/+0x2C)
+constexpr uint32_t kItemStride       = 0x38u;
+constexpr int      kItemCount        = 208;
 
 constexpr uint32_t kCityStaticBase   = 0x005B7608u;
 constexpr uint32_t kCityStaticStride = 0x84u;
@@ -57,6 +64,13 @@ constexpr uint32_t kCharLiveBase     = 0x005A55F4u;
 constexpr uint32_t kCharLiveStride   = 0x2Cu;
 constexpr uint32_t kCharNameBase     = 0x00550138u;
 constexpr uint32_t kCharNameStride   = 0x0Cu;
+
+constexpr uint32_t kShipClassBase    = 0x005AB3CCu; // 39 ship classes, stride 0x40 (namePtr +0x04, maxHp +0x0A)
+constexpr uint32_t kShipClassStride  = 0x40u;
+constexpr int      kShipClassCount   = 39;
+constexpr uint32_t kShipBase         = 0x005ABD90u; // 207 ships, stride 0x64
+constexpr uint32_t kShipStride       = 0x64u;
+constexpr int      kShipCount        = 207;
 
 // Verified DH4PK.exe function hook addresses
 constexpr uint32_t kFnShowGreeting   = 0x00479E60u; // cdecl: ShowBuildingGreeting
@@ -1337,7 +1351,89 @@ std::string Dk4Runner::getGameStatusJson() const {
        << ",\"shipHdg\":" << live_ship_heading_
        << ",\"inMarket\":" << (isInMarketTrade() ? "true" : "false")
        << ",\"subMenu\":" << (isSubMenuOpen() ? "true" : "false")
-       << ",\"autoSailTrim\":" << (auto_sail_trim_ ? "true" : "false") << "}";
+       << ",\"autoSailTrim\":" << (auto_sail_trim_ ? "true" : "false");
+
+    // Live Tactical Sea Battle HUD ship telemetry (only emitted when in_battle == true)
+    if (in_battle) {
+        auto writeShipSummary = [&](int sid) {
+            uint32_t sb = kShipBase + static_cast<uint32_t>(sid) * kShipStride;
+            int cls = static_cast<int>(mem_.read8(sb + 0x17u));
+            int max_hp = 50;
+            std::string cls_name;
+            if (cls >= 0 && cls < kShipClassCount) {
+                uint32_t cb = kShipClassBase + static_cast<uint32_t>(cls) * kShipClassStride;
+                max_hp = std::max(1, static_cast<int>(mem_.read16(cb + 0x0Au)));
+                cls_name = readCp949Utf8(mem_, mem_.read32(cb + 0x04u), 20);
+            }
+            int hp = static_cast<int>(mem_.read16(sb + 0x3Eu));
+            if (hp > max_hp) max_hp = hp;
+            int crew = static_cast<int>(mem_.read16(sb + 0x40u));
+            std::string sname = readCp949Utf8(mem_, sb + 0x04u, 19);
+            if (sname.empty()) sname = cls_name.empty() ? "함선" : cls_name;
+            os << "{\"name\":\"" << jsonEscape(sname) << "\""
+               << ",\"hp\":" << hp
+               << ",\"maxHp\":" << max_hp
+               << ",\"crew\":" << crew << "}";
+        };
+
+        os << ",\"battleAlly\":[";
+        uint32_t pf = kFleetArrBase + static_cast<uint32_t>(protag_id) * kFleetStride;
+        bool first_a = true;
+        for (int s = 0; s < 5; ++s) {
+            int sid = static_cast<int>(mem_.read8(pf + 0x10u + static_cast<uint32_t>(s) * 8u));
+            if (sid < 0 || sid >= kShipCount) continue;
+            if (!first_a) os << ",";
+            first_a = false;
+            writeShipSummary(sid);
+        }
+        os << "]";
+
+        // Find engaged enemy fleet (closest active non-player fleet to player fleet world coordinates)
+        int enemy_fleet = -1;
+        double best_d2 = 1e18;
+        int enemy_admiral = -1;
+        int enemy_force = -1;
+        for (int f = 0; f < kFleetCount; ++f) {
+            if (f == protag_id) continue;
+            uint32_t fb = kFleetArrBase + static_cast<uint32_t>(f) * kFleetStride;
+            int s0 = static_cast<int>(mem_.read8(fb + 0x10u));
+            if (s0 < 0 || s0 >= kShipCount) continue;
+            int adm = static_cast<int>(mem_.read8(fb + 0x08u));
+            int fid = -1;
+            if (adm >= 0 && adm < 243) {
+                fid = static_cast<int>(mem_.read8(kCharLiveBase + static_cast<uint32_t>(adm) * kCharLiveStride + 0x08u));
+            }
+            if (fid == player_force_id) continue;
+            int32_t fx = static_cast<int32_t>(mem_.read32(fb + 0x34u));
+            int32_t fy = static_cast<int32_t>(mem_.read32(fb + 0x38u));
+            double dx = static_cast<double>(fx - wx);
+            double dy = static_cast<double>(fy - wy);
+            double d2 = dx * dx + dy * dy;
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                enemy_fleet = f;
+                enemy_admiral = adm;
+                enemy_force = fid;
+            }
+        }
+        if (enemy_fleet >= 0 && best_d2 < 800.0 * 800.0) {
+            uint32_t ef = kFleetArrBase + static_cast<uint32_t>(enemy_fleet) * kFleetStride;
+            os << ",\"battleEnemy\":{\"admiral\":\"" << jsonEscape(readCharName(mem_, enemy_admiral)) << "\""
+               << ",\"force\":\"" << jsonEscape(readForceName(mem_, enemy_force)) << "\""
+               << ",\"ships\":[";
+            bool first_e = true;
+            for (int s = 0; s < 5; ++s) {
+                int sid = static_cast<int>(mem_.read8(ef + 0x10u + static_cast<uint32_t>(s) * 8u));
+                if (sid < 0 || sid >= kShipCount) continue;
+                if (!first_e) os << ",";
+                first_e = false;
+                writeShipSummary(sid);
+            }
+            os << "]}";
+        }
+    }
+
+    os << "}";
     return os.str();
 }
 
@@ -1352,6 +1448,412 @@ bool Dk4Runner::grantDiscoveryGold(int gold_delta) {
     uint64_t next = std::min<uint64_t>(cur + static_cast<uint64_t>(gold_delta), 999999999ull);
     mem_.write32(gold_va, static_cast<uint32_t>(next));
     return true;
+}
+
+std::string Dk4Runner::getTradeRoutesJson() const {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return "{}";
+
+    int cur_port = currentPortId();
+    bool in_port = isInPort();
+
+    struct PortGoodCache {
+        int good_id;
+        int cat;
+        int buy_price;
+        std::string name;
+    };
+    struct PortCache {
+        int id = -1;
+        int reg = 0;
+        int area = 0;
+        int32_t wx = 0;
+        int32_t wy = 0;
+        int b1 = -1, b2 = -1;
+        int trends[19] = {};
+        std::string name;
+        std::string region;
+        std::vector<PortGoodCache> goods;
+    };
+
+    std::vector<PortCache> disc_ports;
+    disc_ports.reserve(kCityCount);
+    int cur_idx = -1;
+
+    for (int c = 0; c < kCityCount; ++c) {
+        uint32_t cl = kCityLiveBase + static_cast<uint32_t>(c) * kCityLiveStride;
+        bool disc = (mem_.read32(cl + 0x08u) & 0x02u) != 0u;
+        if (!disc && c != cur_port) continue;
+        std::string cname = readCityName(mem_, c);
+        if (cname.empty()) continue;
+
+        uint32_t cs = kCityStaticBase + static_cast<uint32_t>(c) * kCityStaticStride;
+        PortCache pc;
+        pc.id = c;
+        pc.reg = static_cast<int>(mem_.read8(cs + 0x25u));
+        if (pc.reg < 0 || pc.reg >= kRegionCount) pc.reg = 0;
+        pc.area = regionToSeaArea(pc.reg);
+        pc.wx = static_cast<int32_t>(mem_.read32(cs + 0x14u));
+        pc.wy = static_cast<int32_t>(mem_.read32(cs + 0x18u));
+        pc.b1 = static_cast<int>(mem_.read8(cl + 0x68u));
+        pc.b2 = static_cast<int>(mem_.read8(cl + 0x6Au));
+        pc.name = std::move(cname);
+        pc.region = readRegionName(mem_, pc.reg);
+        for (int cat = 0; cat < 19; ++cat) {
+            int t = static_cast<int>(mem_.read16(cl + 0x42u + static_cast<uint32_t>(cat) * 2u));
+            pc.trends[cat] = (t > 0) ? t : 100;
+        }
+
+        auto vis = getVisiblePortGoods(mem_, c);
+        for (const auto& vg : vis) {
+            int cat = static_cast<int>(mem_.read8(kGoodBase + static_cast<uint32_t>(vg.good_id) * kGoodStride + 0x0Cu));
+            if (cat < 0 || cat >= 19) cat = 0;
+            int bp = (vg.raw_buy_price * pc.trends[cat]) / 100;
+            if (bp <= 0) continue;
+            pc.goods.push_back({vg.good_id, cat, bp, readGoodName(mem_, vg.good_id)});
+        }
+
+        if (c == cur_port) cur_idx = static_cast<int>(disc_ports.size());
+        disc_ports.push_back(std::move(pc));
+    }
+
+    auto sellPriceAt = [&](const PortCache& dst, int gid, int cat, bool& is_boom) -> int {
+        int base_sell = static_cast<int>(mem_.read16(
+            kRegionBase + static_cast<uint32_t>(dst.reg) * kRegionStride + 0x0Cu + static_cast<uint32_t>(gid) * 2u));
+        if (base_sell <= 0) return 0;
+        int p = (base_sell * dst.trends[cat]) / 100;
+        is_boom = (dst.b1 == gid || dst.b2 == gid);
+        if (is_boom) p = (p * 150) / 100;
+        return p;
+    };
+
+    auto calcDist = [](const PortCache& a, const PortCache& b) -> int {
+        double dx = static_cast<double>(a.wx - b.wx);
+        double dy = static_cast<double>(a.wy - b.wy);
+        return std::max(50, static_cast<int>(std::sqrt(dx * dx + dy * dy)));
+    };
+
+    struct OneWayLeg {
+        int from_id = -1, to_id = -1;
+        std::string from_name, to_name, to_region, good_name;
+        int buy_price = 0, sell_price = 0, profit = 0, dist = 1;
+        bool boom = false;
+        double score = 0.0;
+    };
+
+    // 1) Best one-way exports from current port
+    std::vector<OneWayLeg> cur_legs;
+    if (cur_idx >= 0) {
+        const auto& src = disc_ports[cur_idx];
+        for (size_t j = 0; j < disc_ports.size(); ++j) {
+            if (static_cast<int>(j) == cur_idx) continue;
+            const auto& dst = disc_ports[j];
+            int dist = calcDist(src, dst);
+            OneWayLeg best_for_dst;
+            for (const auto& g : src.goods) {
+                bool boom = false;
+                int sp = sellPriceAt(dst, g.good_id, g.cat, boom);
+                int prof = sp - g.buy_price;
+                if (prof > best_for_dst.profit) {
+                    best_for_dst.from_id = src.id;
+                    best_for_dst.to_id = dst.id;
+                    best_for_dst.from_name = src.name;
+                    best_for_dst.to_name = dst.name;
+                    best_for_dst.to_region = dst.region;
+                    best_for_dst.good_name = g.name;
+                    best_for_dst.buy_price = g.buy_price;
+                    best_for_dst.sell_price = sp;
+                    best_for_dst.profit = prof;
+                    best_for_dst.dist = dist;
+                    best_for_dst.boom = boom;
+                    best_for_dst.score = static_cast<double>(prof) * 1000.0 / (static_cast<double>(dist) + 350.0);
+                }
+            }
+            if (best_for_dst.profit > 0) cur_legs.push_back(std::move(best_for_dst));
+        }
+        std::sort(cur_legs.begin(), cur_legs.end(), [](const OneWayLeg& a, const OneWayLeg& b) {
+            return a.score > b.score;
+        });
+        if (cur_legs.size() > 6) cur_legs.resize(6);
+    }
+
+    // 2) Best world discovered round-trip pairs (A <-> B)
+    struct RoundTrip {
+        OneWayLeg ab;
+        OneWayLeg ba;
+        int total_profit = 0;
+        int dist = 1;
+        double score = 0.0;
+    };
+    std::vector<RoundTrip> trips;
+    const size_t n = disc_ports.size();
+    for (size_t i = 0; i < n; ++i) {
+        if (disc_ports[i].goods.empty()) continue;
+        for (size_t j = i + 1; j < n; ++j) {
+            if (disc_ports[j].goods.empty()) continue;
+            const auto& a = disc_ports[i];
+            const auto& b = disc_ports[j];
+            int dist = calcDist(a, b);
+
+            OneWayLeg best_ab;
+            for (const auto& g : a.goods) {
+                bool boom = false;
+                int sp = sellPriceAt(b, g.good_id, g.cat, boom);
+                int prof = sp - g.buy_price;
+                if (prof > best_ab.profit) {
+                    best_ab = {a.id, b.id, a.name, b.name, b.region, g.name, g.buy_price, sp, prof, dist, boom, 0.0};
+                }
+            }
+            OneWayLeg best_ba;
+            for (const auto& g : b.goods) {
+                bool boom = false;
+                int sp = sellPriceAt(a, g.good_id, g.cat, boom);
+                int prof = sp - g.buy_price;
+                if (prof > best_ba.profit) {
+                    best_ba = {b.id, a.id, b.name, a.name, a.region, g.name, g.buy_price, sp, prof, dist, boom, 0.0};
+                }
+            }
+            int tot = best_ab.profit + best_ba.profit;
+            if (tot <= 0 || best_ab.profit <= 0 || best_ba.profit <= 0) continue;
+
+            RoundTrip rt;
+            rt.ab = std::move(best_ab);
+            rt.ba = std::move(best_ba);
+            rt.total_profit = tot;
+            rt.dist = dist;
+            rt.score = static_cast<double>(tot) * 1000.0 / (static_cast<double>(dist) + 450.0);
+            trips.push_back(std::move(rt));
+        }
+    }
+    std::sort(trips.begin(), trips.end(), [](const RoundTrip& x, const RoundTrip& y) {
+        return x.score > y.score;
+    });
+    if (trips.size() > 8) trips.resize(8);
+
+    std::ostringstream os;
+    os << "{\"inPort\":" << (in_port ? "true" : "false")
+       << ",\"curPortId\":" << cur_port
+       << ",\"curPortName\":\"" << jsonEscape(readCityName(mem_, cur_port)) << "\""
+       << ",\"discoveredCount\":" << disc_ports.size()
+       << ",\"fromCurrent\":[";
+    for (size_t i = 0; i < cur_legs.size(); ++i) {
+        if (i) os << ",";
+        const auto& l = cur_legs[i];
+        os << "{\"toId\":" << l.to_id
+           << ",\"toName\":\"" << jsonEscape(l.to_name) << "\""
+           << ",\"toRegion\":\"" << jsonEscape(l.to_region) << "\""
+           << ",\"good\":\"" << jsonEscape(l.good_name) << "\""
+           << ",\"buy\":" << l.buy_price
+           << ",\"sell\":" << l.sell_price
+           << ",\"profit\":" << l.profit
+           << ",\"dist\":" << l.dist
+           << ",\"boom\":" << (l.boom ? "true" : "false") << "}";
+    }
+    os << "],\"roundTrips\":[";
+    for (size_t i = 0; i < trips.size(); ++i) {
+        if (i) os << ",";
+        const auto& t = trips[i];
+        os << "{\"aId\":" << t.ab.from_id
+           << ",\"aName\":\"" << jsonEscape(t.ab.from_name) << "\""
+           << ",\"bId\":" << t.ab.to_id
+           << ",\"bName\":\"" << jsonEscape(t.ab.to_name) << "\""
+           << ",\"abGood\":\"" << jsonEscape(t.ab.good_name) << "\""
+           << ",\"abProfit\":" << t.ab.profit
+           << ",\"abBoom\":" << (t.ab.boom ? "true" : "false")
+           << ",\"baGood\":\"" << jsonEscape(t.ba.good_name) << "\""
+           << ",\"baProfit\":" << t.ba.profit
+           << ",\"baBoom\":" << (t.ba.boom ? "true" : "false")
+           << ",\"totalProfit\":" << t.total_profit
+           << ",\"dist\":" << t.dist << "}";
+    }
+    os << "]}";
+    return os.str();
+}
+
+std::string Dk4Runner::getFleetCommandJson() const {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return "{}";
+
+    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+    if (protag_id < 0 || protag_id >= 7) protag_id = 0;
+    int player_force_id = kProtagForceIds[protag_id];
+    uint32_t player_gold = mem_.read32(kForceBase + static_cast<uint32_t>(player_force_id) * kForceStride + 0x08u);
+
+    std::ostringstream os;
+    os << "{\"protagId\":" << protag_id
+       << ",\"playerForceId\":" << player_force_id
+       << ",\"playerForceName\":\"" << jsonEscape(readForceName(mem_, player_force_id)) << "\""
+       << ",\"gold\":" << player_gold;
+
+    // 1) Main Fleet + All Regional Fleets owned by player_force_id
+    os << ",\"fleets\":[";
+    bool first_fleet = true;
+    for (int f = 0; f < kFleetCount; ++f) {
+        uint32_t fb = kFleetArrBase + static_cast<uint32_t>(f) * kFleetStride;
+        int adm = static_cast<int>(mem_.read8(fb + 0x08u));
+        bool is_main = (f == protag_id);
+        int fid = -1;
+        if (adm >= 0 && adm < 243) {
+            fid = static_cast<int>(mem_.read8(kCharLiveBase + static_cast<uint32_t>(adm) * kCharLiveStride + 0x08u));
+        }
+        if (!is_main && fid != player_force_id) continue;
+
+        int ship_ids[5] = {};
+        int ship_cnt = 0;
+        for (int s = 0; s < 5; ++s) {
+            int sid = static_cast<int>(mem_.read8(fb + 0x10u + static_cast<uint32_t>(s) * 8u));
+            if (sid >= 0 && sid < kShipCount) {
+                ship_ids[ship_cnt++] = sid;
+            }
+        }
+        if (ship_cnt == 0 && !is_main) continue;
+
+        int32_t wx = static_cast<int32_t>(mem_.read32(fb + 0x34u));
+        int32_t wy = static_cast<int32_t>(mem_.read32(fb + 0x38u));
+        int lat10 = (wx > 0 || wy > 0) ? static_cast<int>(std::lround(((9984.0 - wy) / 112.0) * 10.0)) : 0;
+        int lon10 = (wx > 0 || wy > 0) ? static_cast<int>(std::lround(((wx - 20080.0) / 112.0) * 10.0)) : 0;
+        int cur_p = static_cast<int>(mem_.read8(fb + 0x3Cu));
+        int tgt_p = static_cast<int>(mem_.read8(fb + 0x3Fu));
+
+        if (!first_fleet) os << ",";
+        first_fleet = false;
+        os << "{\"fleetId\":" << f
+           << ",\"isMain\":" << (is_main ? "true" : "false")
+           << ",\"admiral\":\"" << jsonEscape(readCharName(mem_, adm)) << "\""
+           << ",\"lat10\":" << lat10
+           << ",\"lon10\":" << lon10
+           << ",\"curPort\":\"" << jsonEscape(cur_p < kCityCount ? readCityName(mem_, cur_p) : "") << "\""
+           << ",\"targetPort\":\"" << jsonEscape(tgt_p < kCityCount ? readCityName(mem_, tgt_p) : "") << "\""
+           << ",\"ships\":[";
+        for (int i = 0; i < ship_cnt; ++i) {
+            if (i) os << ",";
+            uint32_t sb = kShipBase + static_cast<uint32_t>(ship_ids[i]) * kShipStride;
+            int cls = static_cast<int>(mem_.read8(sb + 0x17u));
+            int max_hp = 50;
+            std::string cls_name;
+            if (cls >= 0 && cls < kShipClassCount) {
+                uint32_t cb = kShipClassBase + static_cast<uint32_t>(cls) * kShipClassStride;
+                max_hp = std::max(1, static_cast<int>(mem_.read16(cb + 0x0Au)));
+                cls_name = readCp949Utf8(mem_, mem_.read32(cb + 0x04u), 20);
+            }
+            int hp = static_cast<int>(mem_.read16(sb + 0x3Eu));
+            if (hp > max_hp) max_hp = hp;
+            int crew = static_cast<int>(mem_.read16(sb + 0x40u));
+            int water = static_cast<int>(mem_.read16(sb + 0x3Au));
+            int food = static_cast<int>(mem_.read16(sb + 0x3Cu));
+            int fat = static_cast<int>(mem_.read16(sb + 0x42u));
+            std::string sname = readCp949Utf8(mem_, sb + 0x04u, 19);
+            if (sname.empty()) sname = cls_name.empty() ? "함선" : cls_name;
+
+            os << "{\"name\":\"" << jsonEscape(sname) << "\""
+               << ",\"cls\":\"" << jsonEscape(cls_name) << "\""
+               << ",\"hp\":" << hp
+               << ",\"maxHp\":" << max_hp
+               << ",\"crew\":" << crew
+               << ",\"food\":" << food
+               << ",\"water\":" << water
+               << ",\"fat\":" << fat
+               << ",\"cargo\":[";
+            bool first_c = true;
+            for (int h = 0; h < 5; ++h) {
+                int gid = static_cast<int>(mem_.read8(sb + 0x4Au + static_cast<uint32_t>(h) * 4u));
+                int qty = static_cast<int>(mem_.read8(sb + 0x4Bu + static_cast<uint32_t>(h) * 4u));
+                if (gid >= 0 && gid < kGoodCount && qty > 0) {
+                    if (!first_c) os << ",";
+                    first_c = false;
+                    os << "{\"good\":\"" << jsonEscape(readGoodName(mem_, gid)) << "\",\"qty\":" << qty << "}";
+                }
+            }
+            os << "]}";
+        }
+        os << "]}";
+    }
+    os << "]";
+
+    std::string equipped_by[kItemCount];
+
+    // 2) Recruited Officers (protag + mates in player_force_id) with A/B EXP, stats & equipped items
+    os << ",\"officers\":[";
+    bool first_off = true;
+    for (int id = 0; id <= 38; ++id) {
+        uint32_t cb = kCharLiveBase + static_cast<uint32_t>(id) * kCharLiveStride;
+        int fid = static_cast<int>(mem_.read8(cb + 0x08u));
+        int st = static_cast<int>(mem_.read8(cb + 0x09u));
+        if ((fid != player_force_id && id != protag_id) || st == 6) continue;
+        std::string cname = readCharName(mem_, id);
+        if (cname.empty()) continue;
+
+        if (!first_off) os << ",";
+        first_off = false;
+        os << "{\"id\":" << id
+           << ",\"name\":\"" << jsonEscape(cname) << "\""
+           << ",\"isProtag\":" << (id == protag_id ? "true" : "false")
+           << ",\"lv\":" << static_cast<int>(mem_.read8(cb + 0x0Au))
+           << ",\"hp\":" << static_cast<int>(mem_.read16(cb + 0x1Cu))
+           << ",\"aExp\":" << mem_.read32(cb + 0x14u)
+           << ",\"bExp\":" << mem_.read32(cb + 0x18u)
+           << ",\"stats\":["
+           << static_cast<int>(mem_.read8(cb + 0x0Bu)) << ","
+           << static_cast<int>(mem_.read8(cb + 0x0Cu)) << ","
+           << static_cast<int>(mem_.read8(cb + 0x0Du)) << ","
+           << static_cast<int>(mem_.read8(cb + 0x0Eu)) << ","
+           << static_cast<int>(mem_.read8(cb + 0x0Fu)) << ","
+           << static_cast<int>(mem_.read8(cb + 0x10u)) << "]"
+           << ",\"equips\":[";
+        bool first_eq = true;
+        for (int s = 0; s < 5; ++s) {
+            int iid = static_cast<int>(mem_.read8(cb + 0x1Fu + static_cast<uint32_t>(s)));
+            if (iid >= 0 && iid < kItemCount) {
+                equipped_by[iid] = cname;
+                std::string iname = readCp949Utf8(mem_, kItemBase + static_cast<uint32_t>(iid) * kItemStride + 0x08u, 26);
+                if (!first_eq) os << ",";
+                first_eq = false;
+                os << "{\"id\":" << iid << ",\"name\":\"" << jsonEscape(iname) << "\"}";
+            }
+        }
+        os << "]}";
+    }
+    os << "]";
+
+    // 3) Equipment & Special Items Encyclopedia (cats 1..5 + any owned items)
+    os << ",\"items\":[";
+    bool first_item = true;
+    for (int i = 0; i < kItemCount; ++i) {
+        uint32_t ib = kItemBase + static_cast<uint32_t>(i) * kItemStride;
+        int cat = static_cast<int>(mem_.read8(ib + 0x23u));
+        uint8_t flags = mem_.read8(ib + 0x34u);
+        bool owned = ((flags & 0x04u) != 0u) || !equipped_by[i].empty();
+        if (!owned && (cat < 1 || cat > 5)) continue;
+        std::string iname = readCp949Utf8(mem_, ib + 0x08u, 26);
+        if (iname.empty()) continue;
+
+        uint32_t price = mem_.read32(ib + 0x24u);
+        int32_t iwx = static_cast<int32_t>(mem_.read32(ib + 0x28u));
+        int32_t iwy = static_cast<int32_t>(mem_.read32(ib + 0x2Cu));
+        bool has_coord = (iwx > 0 && iwy > 0);
+        int lat10 = has_coord ? static_cast<int>(std::lround(((9984.0 - iwy) / 112.0) * 10.0)) : 0;
+        int lon10 = has_coord ? static_cast<int>(std::lround(((iwx - 20080.0) / 112.0) * 10.0)) : 0;
+        int sea = static_cast<int>(mem_.read8(ib + 0x30u));
+        int stat_type = static_cast<int>(mem_.read8(ib + 0x31u));
+        int bonus = static_cast<int>(mem_.read8(ib + 0x32u));
+        int shop_city = static_cast<int>(mem_.read8(ib + 0x33u));
+
+        if (!first_item) os << ",";
+        first_item = false;
+        os << "{\"id\":" << i
+           << ",\"name\":\"" << jsonEscape(iname) << "\""
+           << ",\"cat\":" << cat
+           << ",\"price\":" << price
+           << ",\"sea\":" << sea
+           << ",\"stat\":" << stat_type
+           << ",\"bonus\":" << bonus
+           << ",\"owned\":" << (owned ? "true" : "false")
+           << ",\"eqBy\":\"" << jsonEscape(equipped_by[i]) << "\""
+           << ",\"shop\":\"" << jsonEscape(shop_city < kCityCount ? readCityName(mem_, shop_city) : "") << "\""
+           << ",\"hasCoord\":" << (has_coord ? "true" : "false")
+           << ",\"lat10\":" << lat10
+           << ",\"lon10\":" << lon10 << "}";
+    }
+    os << "]}";
+    return os.str();
 }
 
 } // namespace dk4

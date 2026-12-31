@@ -95,6 +95,7 @@ class MainActivity : Activity() {
     private lateinit var drawerPadLayoutBtn: TextView
     private lateinit var drawerTouchModeBtn: TextView
     private lateinit var drawerSpeedBtn: TextView
+    private lateinit var drawerStrategyBtn: TextView
 
     private lateinit var gamepadMapper: GamepadMapper
     private lateinit var remasterConfig: RemasterConfig
@@ -727,6 +728,56 @@ class MainActivity : Activity() {
                 }
             }
         } else null
+
+        // Phase 3: Tactical Sea Battle Overlay HUD (아군 vs 적군 함선 내구도 · 선원 비교)
+        if (scene == "battle" && remasterConfig.tacticalBattleHudEnabled) {
+            fun formatFleetLine(tag: String, arr: org.json.JSONArray?): String? {
+                if (arr == null || arr.length() == 0) return null
+                var totCrew = 0
+                val parts = ArrayList<String>()
+                for (i in 0 until arr.length()) {
+                    val sh = arr.optJSONObject(i) ?: continue
+                    val hp = sh.optInt("hp", 0)
+                    val maxHp = sh.optInt("maxHp", 1).coerceAtLeast(1)
+                    val crew = sh.optInt("crew", 0)
+                    totCrew += crew
+                    val pct = (hp * 100) / maxHp
+                    val dot = when {
+                        pct >= 60 -> "🟢"
+                        pct >= 30 -> "🟡"
+                        else -> "🔴"
+                    }
+                    val shortName = sh.optString("name", "함${i + 1}").take(4)
+                    parts.add("$dot$shortName $hp/$maxHp")
+                }
+                return "$tag(${arr.length()}척·👥$totCrew): ${parts.joinToString(" ")}"
+            }
+
+            val sb = StringBuilder()
+            if (warnings.isNotEmpty()) {
+                sb.append("⚠️ ").append(warnings.joinToString(" · ")).append("\n")
+            }
+            val allyLine = formatFleetLine("⚔ 아군", statusObj.optJSONArray("battleAlly"))
+            if (allyLine != null) sb.append(allyLine)
+            val enemyObj = statusObj.optJSONObject("battleEnemy")
+            if (enemyObj != null) {
+                val eForce = enemyObj.optString("force", "").ifEmpty { enemyObj.optString("admiral", "적군") }.take(6)
+                val enemyLine = formatFleetLine("🏴 $eForce", enemyObj.optJSONArray("ships"))
+                if (enemyLine != null) {
+                    if (sb.isNotEmpty()) sb.append("\n")
+                    sb.append(enemyLine)
+                }
+            }
+            val battleText = sb.toString()
+            if (battleText.isNotEmpty()) {
+                if (sailingHudBanner.text.toString() != battleText) {
+                    sailingHudBanner.text = battleText
+                }
+                sailingHudBanner.background = MobilePadUi.makeBg(this, 0xE62E1418.toInt(), 0xFFFFB74D.toInt(), radiusDp = 12f)
+                sailingHudBanner.visibility = View.VISIBLE
+                return
+            }
+        }
 
         if (warnings.isEmpty() && radarText == null) {
             if (sailingHudBanner.visibility != View.GONE) sailingHudBanner.visibility = View.GONE
@@ -1642,6 +1693,20 @@ class MainActivity : Activity() {
             onClick = { openRemasterSettings() }
         )
 
+        drawerStrategyBtn = MobilePadUi.makePadButton(
+            this,
+            label = "⚔ 전략 본부",
+            bgColor = 0xDD1E2F4A.toInt(),
+            pressedColor = 0xEE35588A.toInt(),
+            strokeColor = 0xFF7AC8F0.toInt(),
+            textSizeSp = 9.5f,
+            minWidthDp = 106,
+            minHeightDp = 26,
+            padHDp = 3,
+            padVDp = 2,
+            onClick = { openStrategyHub() }
+        )
+
         drawerPadToggleBtn = makeItem(if (padVisible) "패드ON" else "패드OFF") { setPadVisible(!padVisible) }
         drawerSpeedBtn = makeItem("배속${speedMult}x") { cycleSpeed() }
         val worldDashBtn = makeItem("세계현황") { openWorldDashboard() }
@@ -1686,7 +1751,13 @@ class MainActivity : Activity() {
         drawerDropdown.addView(
             remasterCenterBtn,
             LinearLayout.LayoutParams(dp(106), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(4)
+                bottomMargin = dp(3)
+            }
+        )
+        drawerDropdown.addView(
+            drawerStrategyBtn,
+            LinearLayout.LayoutParams(dp(106), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(3)
             }
         )
         addMenuRow(drawerPadToggleBtn, drawerSpeedBtn)
@@ -1746,6 +1817,12 @@ class MainActivity : Activity() {
         setDrawerExpanded(false)
         releaseAllInputs()
         RemasterDialogs.showWorldDashboardDialog(this) { hideSystemUi() }
+    }
+
+    private fun openStrategyHub(initialTab: Int = 0) {
+        setDrawerExpanded(false)
+        releaseAllInputs()
+        StrategyDialogs.showStrategyHubDialog(this, remasterConfig, initialTab) { hideSystemUi() }
     }
 
     private fun openDiscoveryJournal() {
@@ -1855,6 +1932,9 @@ class MainActivity : Activity() {
     private fun applyRemasterTogglesUi() {
         if (this::guideQuickBtn.isInitialized) {
             guideQuickBtn.visibility = if (remasterConfig.scenarioGuideEnabled) View.VISIBLE else View.INVISIBLE
+        }
+        if (this::drawerStrategyBtn.isInitialized) {
+            drawerStrategyBtn.visibility = if (remasterConfig.strategyHubEnabled) View.VISIBLE else View.GONE
         }
     }
 
@@ -2847,6 +2927,7 @@ class MainActivity : Activity() {
             Dk4Action.SCENARIO_GUIDE -> if (down) openScenarioGuide()
             Dk4Action.WORLD_DASHBOARD -> if (down) openWorldDashboard()
             Dk4Action.DISCOVERY_JOURNAL -> if (down) openDiscoveryJournal()
+            Dk4Action.STRATEGY_HUB -> if (down) openStrategyHub()
             Dk4Action.TOGGLE_AUTO_SAIL_TRIM -> if (down) setAutoSailTrim(!remasterConfig.autoSailTrimEnabled)
             Dk4Action.MODAL_CONFIRM -> if (down) NativeBridge.nativeModalAction(1)
             Dk4Action.CYCLE_SPEED -> if (down) cycleSpeed()

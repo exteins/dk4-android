@@ -624,4 +624,18 @@ Java_com_exteins_dk4_NativeBridge_nativeGrantDiscoveryGold(JNIEnv*, jobject, jin
     return g_runner->grantDiscoveryGold(static_cast<int>(goldDelta)) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeGetTradeRoutesJson(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    std::string s = g_runner ? g_runner->getTradeRoutesJson() : "{}";
+    return env->NewStringUTF(s.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeGetFleetCommandJson(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    std::string s = g_runner ? g_runner->getFleetCommandJson() : "{}";
+    return env->NewStringUTF(s.c_str());
+}
+
 } // extern "C"
