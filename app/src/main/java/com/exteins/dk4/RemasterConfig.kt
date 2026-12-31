@@ -62,6 +62,10 @@ class RemasterConfig(private val context: Context) {
     var contextualBarEnabled: Boolean = true
     var autoPortSaveEnabled: Boolean = true
 
+    // Pillar 3: Phase 2 Extended Discovery & Rumor System (210+)
+    var extendedDiscoveryEnabled: Boolean = true
+    var discoveryCoordHintEnabled: Boolean = false
+
     // Controls & Display
     var padAlphaPct: Int = 100
     var portraitMode: Boolean = false
@@ -98,6 +102,9 @@ class RemasterConfig(private val context: Context) {
         contextualBarEnabled = p.getBoolean("contextual_bar_enabled", true)
         autoPortSaveEnabled = p.getBoolean("auto_port_save_enabled", true)
 
+        extendedDiscoveryEnabled = p.getBoolean("extended_discovery_enabled", true)
+        discoveryCoordHintEnabled = p.getBoolean("discovery_coord_hint_enabled", false)
+
         padAlphaPct = p.getInt("pad_alpha_pct", 100).coerceIn(35, 100)
         portraitMode = p.getBoolean("portrait_mode", false)
     }
@@ -121,12 +128,14 @@ class RemasterConfig(private val context: Context) {
             .putBoolean("auto_sail_trim", autoSailTrimEnabled)
             .putBoolean("contextual_bar_enabled", contextualBarEnabled)
             .putBoolean("auto_port_save_enabled", autoPortSaveEnabled)
+            .putBoolean("extended_discovery_enabled", extendedDiscoveryEnabled)
+            .putBoolean("discovery_coord_hint_enabled", discoveryCoordHintEnabled)
             .putInt("pad_alpha_pct", padAlphaPct)
             .putBoolean("portrait_mode", portraitMode)
             .apply()
     }
 
-    /** ✨ Full Remaster Mode: GPU shader + vivid tone + atmosphere + ambient audio + live cockpit + all QoL. */
+    /** ✨ Full Remaster Mode: GPU shader + vivid tone + atmosphere + ambient audio + 210+ discovery + live cockpit + all QoL. */
     fun applyRemasterPreset() {
         activeModePreset = MODE_REMASTER
         shaderMode = SHADER_CAS_SHARP
@@ -142,6 +151,7 @@ class RemasterConfig(private val context: Context) {
         safetySlowdownEnabled = true
         contextualBarEnabled = true
         autoPortSaveEnabled = true
+        extendedDiscoveryEnabled = true
         save()
     }
 
@@ -160,6 +170,8 @@ class RemasterConfig(private val context: Context) {
         safetySlowdownEnabled = true
         contextualBarEnabled = true
         autoPortSaveEnabled = true
+        extendedDiscoveryEnabled = false
+        discoveryCoordHintEnabled = false
         save()
     }
 
@@ -179,6 +191,8 @@ class RemasterConfig(private val context: Context) {
         autoSailTrimEnabled = false
         contextualBarEnabled = false
         autoPortSaveEnabled = false
+        extendedDiscoveryEnabled = false
+        discoveryCoordHintEnabled = false
         save()
     }
 }

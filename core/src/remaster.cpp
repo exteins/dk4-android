@@ -1281,6 +1281,26 @@ std::string Dk4Runner::getGameStatusJson() const {
     int player_force_id = kProtagForceIds[protag_id];
     uint32_t player_gold = mem_.read32(kForceBase + static_cast<uint32_t>(player_force_id) * kForceStride + 0x08u);
 
+    int port_sea_area = -1;
+    if (cur_port >= 0 && cur_port < kCityCount) {
+        uint32_t cs = kCityStaticBase + static_cast<uint32_t>(cur_port) * kCityStaticStride;
+        port_sea_area = regionToSeaArea(static_cast<int>(mem_.read8(cs + 0x25u)));
+    }
+
+    // Highest officer observation proxy (Intel + Luck) across player force (protag + mates)
+    int best_obs = 100;
+    for (int id = 0; id <= 38; ++id) {
+        uint32_t cbase = kCharLiveBase + static_cast<uint32_t>(id) * kCharLiveStride;
+        if (!mem_.isValidRange(cbase, 0x12u)) continue;
+        int f = static_cast<int>(mem_.read8(cbase + 0x08u));
+        if (f == player_force_id || id == protag_id) {
+            int intel = static_cast<int>(mem_.read8(cbase + 0x0Eu));
+            int luck = static_cast<int>(mem_.read8(cbase + 0x10u));
+            int obs = intel + luck;
+            if (obs > best_obs) best_obs = obs;
+        }
+    }
+
     int boom_count = 0;
     for (int c = 0; c < kCityCount; ++c) {
         uint32_t cl = kCityLiveBase + static_cast<uint32_t>(c) * kCityLiveStride;
@@ -1296,12 +1316,16 @@ std::string Dk4Runner::getGameStatusJson() const {
        << ",\"modal\":\"" << modal << "\""
        << ",\"inBattle\":" << (in_battle ? "true" : "false")
        << ",\"battleKind\":\"" << bkind << "\""
+       << ",\"protagId\":" << protag_id
        << ",\"winX\":" << win_x
        << ",\"winY\":" << win_y
        << ",\"portId\":" << cur_port
+       << ",\"portSeaArea\":" << port_sea_area
        << ",\"portName\":\"" << jsonEscape(readCityName(mem_, cur_port)) << "\""
        << ",\"gold\":" << player_gold
        << ",\"boomCount\":" << boom_count
+       << ",\"obsStat\":" << best_obs
+       << ",\"oceanSearchSeq\":" << ocean_search_seq_
        << ",\"lat10\":" << lat_x10
        << ",\"lon10\":" << lon_x10
        << ",\"food\":" << out_food
@@ -1315,6 +1339,19 @@ std::string Dk4Runner::getGameStatusJson() const {
        << ",\"subMenu\":" << (isSubMenuOpen() ? "true" : "false")
        << ",\"autoSailTrim\":" << (auto_sail_trim_ ? "true" : "false") << "}";
     return os.str();
+}
+
+bool Dk4Runner::grantDiscoveryGold(int gold_delta) {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_ || gold_delta <= 0) return false;
+    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+    if (protag_id < 0 || protag_id >= 7) return false;
+    int player_force_id = kProtagForceIds[protag_id];
+    uint32_t gold_va = kForceBase + static_cast<uint32_t>(player_force_id) * kForceStride + 0x08u;
+    if (!mem_.isValidRange(gold_va, 4u)) return false;
+    uint64_t cur = static_cast<uint64_t>(mem_.read32(gold_va));
+    uint64_t next = std::min<uint64_t>(cur + static_cast<uint64_t>(gold_delta), 999999999ull);
+    mem_.write32(gold_va, static_cast<uint32_t>(next));
+    return true;
 }
 
 } // namespace dk4

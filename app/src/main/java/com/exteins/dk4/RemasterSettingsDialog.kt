@@ -76,7 +76,7 @@ object RemasterSettingsDialog {
 
         val remasterCard = makeModeCard(
             title = "✨ 리마스터 모드 (추천)",
-            desc = "• GPU 선명 업스케일 셰이더(CAS) + 항해 색감·분위기 보정\n• 파도·항구·해전 동적 환경음 + BGM 크로스페이드\n• 좌측 라이브 항해 계기판 + 시세·공략·레이더·안전감속 전부 ON",
+            desc = "• GPU 선명 업스케일 셰이더(CAS) + 항해 색감·분위기 보정\n• 파도·항구·해전 동적 환경음 + BGM 크로스페이드\n• 210종 확장 대발견물·주점 소문·항구 보고 보상 + 라이브 계기판·전 편의기능 ON",
             bgColor = 0xFFE6F4FF.toInt(),
             titleColor = 0xFF0E4A8A.toInt()
         ) {
@@ -358,6 +358,14 @@ object RemasterSettingsDialog {
                     }
                     addToggle("투자 · 교역 · 자동이동 · 해전 우측 원터치 단축 바", config.contextualBarEnabled) {
                         config.contextualBarEnabled = it
+                    }
+
+                    addHeader("🗿 대발견물 · 탐험 (210종 확장)")
+                    addToggle("확장 대발견물 · 주점 소문 · 항구 길드 보고 보상 (210종)", config.extendedDiscoveryEnabled) {
+                        config.extendedDiscoveryEnabled = it
+                    }
+                    addToggle("미발견 대발견물 좌표 스포일러 표시 (OFF 시 소문 추리)", config.discoveryCoordHintEnabled) {
+                        config.discoveryCoordHintEnabled = it
                     }
 
                     addHeader("⚓ 항해 · 편의 · 세이브 자동화")

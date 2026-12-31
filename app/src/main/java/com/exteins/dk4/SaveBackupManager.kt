@@ -79,11 +79,15 @@ object SaveBackupManager {
                 }
             }
 
-            // 3) Preferences & gamepad key bindings
+            // 3) Preferences, gamepad key bindings & extended discovery journal
             val prefsFile = File(File(ctx.applicationInfo.dataDir, "shared_prefs"), "dk4_prefs.xml")
             if (prefsFile.isFile && prefsFile.length() > 0L) {
                 addFile("prefs/dk4_prefs.xml", prefsFile)
                 hasPrefs = true
+            }
+            val discFile = File(ctx.filesDir, "discovery_progress_v1.json")
+            if (discFile.isFile && discFile.length() > 0L) {
+                addFile("prefs/discovery_progress_v1.json", discFile)
             }
         }
 
@@ -103,6 +107,7 @@ object SaveBackupManager {
         val gameCanon = gameDir.canonicalPath + File.separator
         val statesCanon = statesDir.canonicalPath + File.separator
         val prefsCanon = prefsDir.canonicalPath + File.separator
+        val filesCanon = ctx.filesDir.canonicalPath + File.separator
 
         val inStream = ctx.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("백업 ZIP 파일을 읽을 수 없습니다")
@@ -145,6 +150,10 @@ object SaveBackupManager {
                         target = File(prefsDir, "dk4_prefs.xml")
                         expectedCanon = prefsCanon
                         hasPrefs = true
+                    }
+                    norm == "prefs/discovery_progress_v1.json" -> {
+                        target = File(ctx.filesDir, "discovery_progress_v1.json")
+                        expectedCanon = filesCanon
                     }
                     else -> {
                         zis.closeEntry()

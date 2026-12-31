@@ -98,6 +98,7 @@ class MainActivity : Activity() {
 
     private lateinit var gamepadMapper: GamepadMapper
     private lateinit var remasterConfig: RemasterConfig
+    private lateinit var discoveryEngine: DiscoveryEngine
     private val ambientAudio = AmbientAudioEngine()
 
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -111,6 +112,15 @@ class MainActivity : Activity() {
     private var lastBattleKind: String = "none"
     private var lastScene: String = ""
     private var lastAutoSavedPortId: Int = -1
+    private var lastRumorPortId: Int = -1
+    private var lastOceanSearchSeq: Int = -1
+    private var lastPlayerLat: Double = 38.7
+    private var lastPlayerLon: Double = -9.1
+    private var lastObsStat: Int = 100
+    private var lastPortId: Int = -1
+    private var lastPortSeaArea: Int = -1
+    private var lastPortName: String = ""
+    private var discoveryModalOpen: Boolean = false
     private var lastSafetyAlertKey: String = ""
     private var lastAppliedFontPreset: Int = -1
     private var autoPortRingIdx: Int = 0
@@ -194,6 +204,23 @@ class MainActivity : Activity() {
                 val battleKind = statusObj.optString("battleKind", "none")
                 val portId = statusObj.optInt("portId", -1)
                 val portName = statusObj.optString("portName", "")
+                val portSeaArea = statusObj.optInt("portSeaArea", -1)
+                val obsStat = statusObj.optInt("obsStat", 100)
+                val oceanSearchSeq = statusObj.optInt("oceanSearchSeq", 0)
+                val lat10 = statusObj.optInt("lat10", 0)
+                val lon10 = statusObj.optInt("lon10", 0)
+
+                lastPortId = portId
+                lastPortSeaArea = portSeaArea
+                lastPortName = portName
+                lastObsStat = obsStat
+                if (lat10 != 0 || lon10 != 0) {
+                    lastPlayerLat = lat10 / 10.0
+                    lastPlayerLon = lon10 / 10.0
+                }
+                if (lastOceanSearchSeq < 0) {
+                    lastOceanSearchSeq = oceanSearchSeq
+                }
 
                 // Update GPU scene atmosphere & procedural ambient soundscape
                 ambientAudio.setScene(scene)
@@ -211,6 +238,7 @@ class MainActivity : Activity() {
                 // 1) Automatic 3-Slot Port-Entry Save-State Ring Buffer
                 if (scene == "ocean") {
                     lastAutoSavedPortId = -1
+                    lastRumorPortId = -1
                 } else if (remasterConfig.autoPortSaveEnabled &&
                     lastScene.isNotEmpty() && lastScene != "port" && lastScene != "boot" &&
                     scene == "port" && portId >= 0 && portId != lastAutoSavedPortId
@@ -218,6 +246,36 @@ class MainActivity : Activity() {
                     lastAutoSavedPortId = portId
                     savePortAutoRing(portName.ifEmpty { "항구" })
                 }
+
+                // 1b) Phase 2: Extended Discovery Port Rumors & Unreported Guild Reminder
+                if (remasterConfig.extendedDiscoveryEnabled && scene == "port" && portId >= 0 && portId != lastRumorPortId) {
+                    lastRumorPortId = portId
+                    val unlocked = discoveryEngine.collectPortRumors(portId, portSeaArea, manualRequest = false)
+                    if (unlocked.isNotEmpty()) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "📜 ${portName.ifEmpty { "항구" }} 주점·도서관에서 탐험 소문 ${unlocked.size}건 입수! (⚙ → 대발견물)",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else if (lastScene == "ocean" && discoveryEngine.unreportedCount() > 0) {
+                        val cnt = discoveryEngine.unreportedCount()
+                        val gold = String.format(Locale.US, "%,d", discoveryEngine.unreportedGoldTotal())
+                        Toast.makeText(
+                            this@MainActivity,
+                            "🏛 미보고 대발견물 ${cnt}건 (+${gold}G) — ⚙ → 대발견물 도감에서 보고 가능!",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+
+                // 1c) Phase 2: Ocean Search Click Hook -> Extended 210+ Discovery Check
+                if (oceanSearchSeq != lastOceanSearchSeq) {
+                    lastOceanSearchSeq = oceanSearchSeq
+                    if (remasterConfig.extendedDiscoveryEnabled && scene == "ocean" && !discoveryModalOpen) {
+                        handleExtendedDiscoverySearch(lastPlayerLat, lastPlayerLon, lastObsStat)
+                    }
+                }
+
                 lastScene = scene
 
                 // 2) Battle Auto-Slowdown & Contextual Action Bar
@@ -250,7 +308,7 @@ class MainActivity : Activity() {
                     tradeAdvisorBanner.visibility = View.GONE
                 }
             }
-            uiHandler.postDelayed(this, 220L)
+            uiHandler.postDelayed(this, 300L)
         }
     }
 
@@ -262,6 +320,7 @@ class MainActivity : Activity() {
         val rolledBack = HotPatchManager.onAppBootStart(this)
         gamepadMapper = GamepadMapper(this)
         remasterConfig = RemasterConfig(this)
+        discoveryEngine = DiscoveryEngine(this)
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         stickKeyboardMode = prefs.getBoolean("stick_keyboard_mode", true)
@@ -614,17 +673,59 @@ class MainActivity : Activity() {
             lastSafetyAlertKey = ""
         }
 
+        var extInSearchRange = false
         val radarText = if (remasterConfig.radarEnabled && scene == "ocean" && (lat10 != 0 || lon10 != 0)) {
-            val hit = DiscoveryAtlas.findNearest(lat10 / 10.0, lon10 / 10.0, 7.0)
-            if (hit != null) {
-                val icon = when (hit.entry.kind) {
-                    "보물/장비" -> "💎"
-                    "보급항" -> "⚓"
-                    else -> "🧭"
-                }
-                val coord = DiscoveryAtlas.formatCoordInt(hit.entry.lat, hit.entry.lon)
-                String.format(Locale.US, "%s %s %.1f° %s (%s)", icon, hit.compass, hit.distDeg, hit.entry.name, coord)
+            val latDeg = lat10 / 10.0
+            val lonDeg = lon10 / 10.0
+            val extHit = if (remasterConfig.extendedDiscoveryEnabled) {
+                discoveryEngine.findNearestUndiscovered(latDeg, lonDeg, lastObsStat, maxDeg = 7.5)
             } else null
+
+            when {
+                extHit != null && extHit.inSearchRange -> {
+                    extInSearchRange = true
+                    val label = if (extHit.hasRumor || remasterConfig.discoveryCoordHintEnabled) {
+                        "${extHit.discovery.catIcon} ${extHit.discovery.name}"
+                    } else {
+                        "미발견 대발견물 반응!"
+                    }
+                    "✨ [탐색!] $label"
+                }
+                extHit != null && (extHit.hasRumor || remasterConfig.discoveryCoordHintEnabled) -> {
+                    if (remasterConfig.discoveryCoordHintEnabled) {
+                        val c = DiscoveryEngine.formatCoord(extHit.discovery.lat, extHit.discovery.lon)
+                        String.format(
+                            Locale.US,
+                            "%s %s %.1f° %s (%s)",
+                            extHit.discovery.catIcon,
+                            extHit.compass,
+                            extHit.distDeg,
+                            extHit.discovery.name,
+                            c
+                        )
+                    } else {
+                        String.format(
+                            Locale.US,
+                            "📜 %s %.1f° 소문의 대발견물 (%s)",
+                            extHit.compass,
+                            extHit.distDeg,
+                            extHit.discovery.catName
+                        )
+                    }
+                }
+                else -> {
+                    val hit = DiscoveryAtlas.findNearest(latDeg, lonDeg, 7.0)
+                    if (hit != null) {
+                        val icon = when (hit.entry.kind) {
+                            "보물/장비" -> "💎"
+                            "보급항" -> "⚓"
+                            else -> "🧭"
+                        }
+                        val coord = DiscoveryAtlas.formatCoordInt(hit.entry.lat, hit.entry.lon)
+                        String.format(Locale.US, "%s %s %.1f° %s (%s)", icon, hit.compass, hit.distDeg, hit.entry.name, coord)
+                    } else null
+                }
+            }
         } else null
 
         if (warnings.isEmpty() && radarText == null) {
@@ -644,10 +745,10 @@ class MainActivity : Activity() {
         if (sailingHudBanner.text.toString() != text) {
             sailingHudBanner.text = text
         }
-        sailingHudBanner.background = if (warnings.isNotEmpty()) {
-            MobilePadUi.makeBg(this, 0xE644161A.toInt(), 0xFFFF8866.toInt(), radiusDp = 12f)
-        } else {
-            MobilePadUi.makeBg(this, 0xD60B1C2E.toInt(), 0xCC68D8E8.toInt(), radiusDp = 12f)
+        sailingHudBanner.background = when {
+            warnings.isNotEmpty() -> MobilePadUi.makeBg(this, 0xE644161A.toInt(), 0xFFFF8866.toInt(), radiusDp = 12f)
+            extInSearchRange -> MobilePadUi.makeBg(this, 0xE63D2B08.toInt(), 0xFFFFD860.toInt(), radiusDp = 12f)
+            else -> MobilePadUi.makeBg(this, 0xD60B1C2E.toInt(), 0xCC68D8E8.toInt(), radiusDp = 12f)
         }
         sailingHudBanner.visibility = View.VISIBLE
     }
@@ -1543,8 +1644,9 @@ class MainActivity : Activity() {
 
         drawerPadToggleBtn = makeItem(if (padVisible) "패드ON" else "패드OFF") { setPadVisible(!padVisible) }
         drawerSpeedBtn = makeItem("배속${speedMult}x") { cycleSpeed() }
-        drawerTouchModeBtn = makeItem(if (trackpadMode) "커서터치" else "직접터치") { setTouchMode(!trackpadMode) }
         val worldDashBtn = makeItem("세계현황") { openWorldDashboard() }
+        val discoveryBtn = makeItem("대발견물") { openDiscoveryJournal() }
+        drawerTouchModeBtn = makeItem(if (trackpadMode) "커서터치" else "직접터치") { setTouchMode(!trackpadMode) }
         drawerPadLayoutBtn = makeItem(if (useVirtualGamepadMode) "가상패드" else "기능패드") {
             setVirtualGamepadMode(!useVirtualGamepadMode)
         }
@@ -1566,10 +1668,20 @@ class MainActivity : Activity() {
             setDrawerExpanded(false)
             UpdateManager.checkForUpdate(this, silent = false, onHotPatchApplied = ::onHotPatchApplied)
         }
-        val folderBtn = makeItem("폴더변경") {
-            setDrawerExpanded(false)
-            openSafFolderPicker()
-        }
+        val folderBtn = MobilePadUi.makePadButton(
+            this,
+            label = "📁 게임 폴더 변경",
+            bgColor = 0xCC16283C.toInt(),
+            textSizeSp = 9.5f,
+            minWidthDp = 106,
+            minHeightDp = 26,
+            padHDp = 3,
+            padVDp = 2,
+            onClick = {
+                setDrawerExpanded(false)
+                openSafFolderPicker()
+            }
+        )
 
         drawerDropdown.addView(
             remasterCenterBtn,
@@ -1578,10 +1690,14 @@ class MainActivity : Activity() {
             }
         )
         addMenuRow(drawerPadToggleBtn, drawerSpeedBtn)
-        addMenuRow(drawerTouchModeBtn, worldDashBtn)
-        addMenuRow(drawerPadLayoutBtn, keyMapBtn)
-        addMenuRow(audioBtn, notesBtn)
-        addMenuRow(updateBtn, folderBtn, last = true)
+        addMenuRow(worldDashBtn, discoveryBtn)
+        addMenuRow(drawerTouchModeBtn, drawerPadLayoutBtn)
+        addMenuRow(keyMapBtn, audioBtn)
+        addMenuRow(notesBtn, updateBtn)
+        drawerDropdown.addView(
+            folderBtn,
+            LinearLayout.LayoutParams(dp(106), LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
 
         wrapper.addView(
             drawerDropdown,
@@ -1630,6 +1746,70 @@ class MainActivity : Activity() {
         setDrawerExpanded(false)
         releaseAllInputs()
         RemasterDialogs.showWorldDashboardDialog(this) { hideSystemUi() }
+    }
+
+    private fun openDiscoveryJournal() {
+        setDrawerExpanded(false)
+        releaseAllInputs()
+        if (!remasterConfig.extendedDiscoveryEnabled) {
+            Toast.makeText(this, "참고: 현재 '확장 대발견물'이 OFF입니다 (🎛 리마스터 설정에서 ON 가능)", Toast.LENGTH_SHORT).show()
+        }
+        discoveryModalOpen = true
+        DiscoveryDialogs.showEncyclopediaDialog(
+            activity = this,
+            engine = discoveryEngine,
+            config = remasterConfig,
+            inPort = (lastScene == "port" && lastPortId >= 0),
+            portId = lastPortId,
+            portSeaArea = lastPortSeaArea,
+            portName = lastPortName,
+            playerLat = lastPlayerLat,
+            playerLon = lastPlayerLon,
+            obsStat = lastObsStat
+        ) {
+            discoveryModalOpen = false
+            hideSystemUi()
+        }
+    }
+
+    private fun handleExtendedDiscoverySearch(latDeg: Double, lonDeg: Double, obsStat: Int) {
+        when (val res = discoveryEngine.trySearchAt(latDeg, lonDeg, obsStat)) {
+            is DiscoveryEngine.SearchOutcome.Discovered -> {
+                discoveryModalOpen = true
+                releaseAllInputs()
+                DiscoveryDialogs.showDiscoveryCardDialog(
+                    activity = this,
+                    engine = discoveryEngine,
+                    discovery = res.discovery,
+                    isNewDiscovery = true,
+                    onOpenJournal = {
+                        discoveryModalOpen = false
+                        openDiscoveryJournal()
+                    },
+                    onDismiss = {
+                        discoveryModalOpen = false
+                        hideSystemUi()
+                    }
+                )
+            }
+            is DiscoveryEngine.SearchOutcome.NeedsHigherObs -> {
+                Toast.makeText(
+                    this,
+                    "👁 근처에 희귀 대발견물이 있으나 관찰력(지+운) ${res.discovery.minObs} 이상 필요 (현재 ${res.curObs}) — 더 가까이 접근해 탐색해 보세요!",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            is DiscoveryEngine.SearchOutcome.WarmHint -> {
+                Toast.makeText(
+                    this,
+                    "🧭 파수대 보고: ${res.compass}쪽 약 ${"%.1f".format(res.distDeg)}° 방향에 수상한 기척이 느껴집니다!",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            DiscoveryEngine.SearchOutcome.NothingNearby -> {
+                // Keep quiet so original DH4PK ocean search behavior plays undisturbed
+            }
+        }
     }
 
     private fun toggleDrawer() = setDrawerExpanded(!drawerExpanded)
@@ -2293,6 +2473,7 @@ class MainActivity : Activity() {
                 Thread {
                     try {
                         val stats = SaveBackupManager.importBackupZip(this, uri)
+                        discoveryEngine.loadProgress()
                         runOnUiThread {
                             Toast.makeText(
                                 this,
@@ -2382,6 +2563,7 @@ class MainActivity : Activity() {
     }
 
     private fun onHotPatchApplied() {
+        discoveryEngine.loadDatabase()
         if (running.get()) {
             try {
                 lastAppliedFontPreset = remasterConfig.fontPreset
@@ -2664,6 +2846,7 @@ class MainActivity : Activity() {
             Dk4Action.AUTO_SAIL_MENU -> if (down) openAutoSailPicker()
             Dk4Action.SCENARIO_GUIDE -> if (down) openScenarioGuide()
             Dk4Action.WORLD_DASHBOARD -> if (down) openWorldDashboard()
+            Dk4Action.DISCOVERY_JOURNAL -> if (down) openDiscoveryJournal()
             Dk4Action.TOGGLE_AUTO_SAIL_TRIM -> if (down) setAutoSailTrim(!remasterConfig.autoSailTrimEnabled)
             Dk4Action.MODAL_CONFIRM -> if (down) NativeBridge.nativeModalAction(1)
             Dk4Action.CYCLE_SPEED -> if (down) cycleSpeed()

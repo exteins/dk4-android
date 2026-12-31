@@ -53,4 +53,5 @@ object NativeBridge {
     external fun nativeConsumeAutoSailStatus(): String
     external fun nativeSetAutoSailTrim(enabled: Boolean)
     external fun nativeModalAction(action: Int): Boolean
+    external fun nativeGrantDiscoveryGold(goldDelta: Int): Boolean
 }

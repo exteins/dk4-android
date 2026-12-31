@@ -73,6 +73,7 @@ public:
     // modalAction: 1=CONFIRM, 2=MAX_INVEST_20, 3=MARKET_RESET, 4=AUTOSAIL_ENTER_PORT,
     //              5=AUTOSAIL_TO_OCEAN, 6=MARKET_SELL_ALL, 7=MARKET_BUY_MAX
     bool triggerModalAction(int action);
+    bool grantDiscoveryGold(int gold_delta);
 
     StepStats stats() const;
     const std::string& lastError() const { return last_error_; }
@@ -120,6 +121,7 @@ private:
     int live_wind_str_ = 0;
     int live_ship_heading_ = 0;
     uint64_t live_ocean_status_frame_ = 0;
+    uint32_t ocean_search_seq_ = 0;
 
     // Last hovered MarketTrade specialty slot (0..4) for 1-tap Buy Max
     mutable int last_market_slot_ = 0;

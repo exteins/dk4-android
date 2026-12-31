@@ -617,4 +617,11 @@ Java_com_exteins_dk4_NativeBridge_nativeModalAction(JNIEnv*, jobject, jint actio
     return g_runner->triggerModalAction(static_cast<int>(action)) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeGrantDiscoveryGold(JNIEnv*, jobject, jint goldDelta) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return JNI_FALSE;
+    return g_runner->grantDiscoveryGold(static_cast<int>(goldDelta)) ? JNI_TRUE : JNI_FALSE;
+}
+
 } // extern "C"

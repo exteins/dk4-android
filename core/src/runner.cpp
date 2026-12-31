@@ -302,6 +302,11 @@ void Dk4Runner::sendMouseMove(int x, int y) {
 }
 
 void Dk4Runner::sendMouseButton(int button, bool down) {
+    if (button == 0 && down && isInOcean() && !isSubMenuOpen() &&
+        env_.mouse_x >= 532 && env_.mouse_x <= 564 &&
+        env_.mouse_y >= 428 && env_.mouse_y <= 460) {
+        ++ocean_search_seq_;
+    }
     env_.setMouseButton(button, down);
 }
 
