@@ -294,17 +294,12 @@ class GamepadMapper(private val context: Context) {
     }
 
     /**
-     * Shows the interactive Gamepad Key Mapping configuration dialog.
+     * Shows the interactive Gamepad Key Mapping configuration dialog styled in Dk4Theme.
      */
     fun showMappingDialog(activity: Activity, onDismiss: () -> Unit) {
-        val d = activity.resources.displayMetrics.density
-        val pad = (12 * d).toInt()
-        val listLayout = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, (8 * d).toInt(), pad, (8 * d).toInt())
-        }
-
-        val btnViews = HashMap<Dk4Action, Button>()
+        fun dp(v: Int) = Dk4Theme.dp(activity, v)
+        val btnViews = HashMap<Dk4Action, TextView>()
+        var reopen = false
 
         fun refreshLabels() {
             for ((act, btn) in btnViews) {
@@ -312,83 +307,86 @@ class GamepadMapper(private val context: Context) {
             }
         }
 
-        val hint = TextView(activity).apply {
-            text = "원하는 기능을 눌러 패드 버튼을 지정하세요.\n조합키(예: R1+A, L2+B, L1+R1)도 지원합니다."
-            textSize = 12f
-            setPadding(0, 0, 0, (8 * d).toInt())
-        }
-        listLayout.addView(hint)
-
-        for (action in Dk4Action.values()) {
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, (3 * d).toInt(), 0, (3 * d).toInt())
-            }
-            val label = TextView(activity).apply {
-                text = action.label
-                textSize = 13f
-            }
-            val bindBtn = Button(activity).apply {
-                text = getBinding(action).format()
-                textSize = 11.5f
-                isAllCaps = false
-                setOnClickListener {
-                    showCaptureDialog(activity, action) {
-                        refreshLabels()
-                    }
+        Dk4Theme.showDialog(
+            activity = activity,
+            title = "🎮 컨트롤러 키 매핑 설정",
+            subtitle = "단일 키 및 2버튼 조합키(예: R1+A, L2+B, L1+R1) 지원",
+            useMaxHeight = true,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("기본값 복원", Dk4Theme.BtnStyle.SECONDARY, dismissAfter = true) {
+                    resetDefaults()
+                    Toast.makeText(activity, "기본 키 매핑으로 복원되었습니다", Toast.LENGTH_SHORT).show()
+                    reopen = true
+                    showMappingDialog(activity, onDismiss)
+                },
+                Dk4Theme.DialogFooterBtn("닫기", Dk4Theme.BtnStyle.GOLD, dismissAfter = true)
+            ),
+            onDismiss = { if (!reopen) onDismiss() }
+        ) { body, _, _, _ ->
+            for (action in Dk4Action.values()) {
+                val card = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD, Dk4Theme.BORDER_BRASS_DIM, 11, 7)
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                 }
+                row.addView(
+                    Dk4Theme.makeBodyText(activity, action.label, Dk4Theme.TEXT_PRIMARY, 12.5f),
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+                )
+                val bindBtn = Dk4Theme.makeButton(activity, getBinding(action).format(), Dk4Theme.BtnStyle.PRIMARY, 11f, 11, 6) {
+                    showCaptureDialog(activity, action) { refreshLabels() }
+                }
+                btnViews[action] = bindBtn
+                row.addView(bindBtn)
+                card.addView(row)
+                body.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(5) })
             }
-            btnViews[action] = bindBtn
-            row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(bindBtn)
-            listLayout.addView(row)
         }
-
-        val scroll = ScrollView(activity).apply { addView(listLayout) }
-
-        AlertDialog.Builder(activity)
-            .setTitle("컨트롤러 키 매핑 설정")
-            .setView(scroll)
-            .setNeutralButton("기본값 복원") { _, _ ->
-                resetDefaults()
-                Toast.makeText(activity, "기본 키 매핑으로 복원되었습니다", Toast.LENGTH_SHORT).show()
-                showMappingDialog(activity, onDismiss)
-            }
-            .setPositiveButton("닫기", null)
-            .setOnDismissListener { onDismiss() }
-            .show()
     }
 
     private fun showCaptureDialog(activity: Activity, action: Dk4Action, onCaptured: () -> Unit) {
-        val d = activity.resources.displayMetrics.density
-        val msg = TextView(activity).apply {
-            text = "[${action.label}]\n\n지정할 컨트롤러 버튼을 누르세요.\n• 단일 키: 버튼 1개를 눌렀다 떼기\n• 조합 키: 첫 버튼을 누른 채 두 번째 버튼 누르기\n  (예: R1 누른 채 A, L1 누른 채 R1)"
-            textSize = 13f
-            setPadding((18 * d).toInt(), (14 * d).toInt(), (18 * d).toInt(), (10 * d).toInt())
-        }
-
         var firstKey = 0
         var l2Down = false
         var r2Down = false
         var captured = false
+        var msgView: TextView? = null
 
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle("버튼 입력 대기 중...")
-            .setView(msg)
-            .setNeutralButton("매핑 해제") { _, _ ->
-                setBinding(action, KeyChord.UNBOUND)
-                onCaptured()
-            }
-            .setNegativeButton("취소", null)
-            .create()
+        val handle = Dk4Theme.showDialog(
+            activity = activity,
+            title = "🎮 버튼 입력 대기 중...",
+            subtitle = action.label,
+            useMaxHeight = false,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("매핑 해제", Dk4Theme.BtnStyle.DANGER, dismissAfter = true) {
+                    setBinding(action, KeyChord.UNBOUND)
+                    onCaptured()
+                },
+                Dk4Theme.DialogFooterBtn("취소", Dk4Theme.BtnStyle.SECONDARY, dismissAfter = true)
+            )
+        ) { body, _, _, _ ->
+            val card = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD_NAVY, Dk4Theme.BORDER_NAVY, 13, 12)
+            val tv = Dk4Theme.makeBodyText(
+                activity,
+                "지정할 컨트롤러 버튼을 누르세요.\n• 단일 키: 버튼 1개를 눌렀다 떼기\n• 조합 키: 첫 버튼을 누른 채 두 번째 버튼 누르기\n  (예: R1 누른 채 A, L1 누른 채 R1)",
+                Dk4Theme.TEXT_PRIMARY,
+                12.5f
+            )
+            msgView = tv
+            card.addView(tv)
+            body.addView(card)
+        }
+
+        val dialog = handle.dialog
 
         fun handleCaptureButton(code: Int, down: Boolean): Boolean {
             if (captured || code !in SUPPORTED_BUTTONS) return false
             if (down) {
                 if (firstKey == 0) {
                     firstKey = code
-                    msg.text = "[${action.label}]\n\n감지됨: ${buttonName(firstKey)}\n그대로 떼면 단일 키, 다른 버튼을 함께 누르면 조합키로 등록됩니다!"
+                    msgView?.text = "감지됨: ${buttonName(firstKey)}\n\n그대로 떼면 단일 키, 다른 버튼을 함께 누르면 조합키로 등록됩니다!"
                 } else if (code != firstKey) {
                     captured = true
                     val chord = KeyChord(firstKey, code)
@@ -419,29 +417,24 @@ class GamepadMapper(private val context: Context) {
             }
         }
 
-        // Also capture analog L2/R2 triggers inside the capture dialog
-        dialog.setOnShowListener {
-            dialog.window?.decorView?.setOnGenericMotionListener { _, ev ->
-                val isJoy = (ev.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
-                    (ev.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                if (isJoy && ev.action == MotionEvent.ACTION_MOVE) {
-                    val l2 = maxOf(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.5f
-                    val r2 = maxOf(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS)) > 0.5f
-                    if (l2 != l2Down) {
-                        l2Down = l2
-                        handleCaptureButton(KeyEvent.KEYCODE_BUTTON_L2, l2)
-                    }
-                    if (r2 != r2Down) {
-                        r2Down = r2
-                        handleCaptureButton(KeyEvent.KEYCODE_BUTTON_R2, r2)
-                    }
-                    true
-                } else {
-                    false
+        dialog.window?.decorView?.setOnGenericMotionListener { _, ev ->
+            val isJoy = (ev.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+                (ev.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+            if (isJoy && ev.action == MotionEvent.ACTION_MOVE) {
+                val l2 = maxOf(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.5f
+                val r2 = maxOf(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS)) > 0.5f
+                if (l2 != l2Down) {
+                    l2Down = l2
+                    handleCaptureButton(KeyEvent.KEYCODE_BUTTON_L2, l2)
                 }
+                if (r2 != r2Down) {
+                    r2Down = r2
+                    handleCaptureButton(KeyEvent.KEYCODE_BUTTON_R2, r2)
+                }
+                true
+            } else {
+                false
             }
         }
-
-        dialog.show()
     }
 }

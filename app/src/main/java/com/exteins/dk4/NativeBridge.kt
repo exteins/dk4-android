@@ -64,4 +64,8 @@ object NativeBridge {
     external fun nativeDetachFigurehead(shipSlot: Int): Boolean
     external fun nativeRecruitAllStarMate(charId: Int): Boolean
     external fun nativeApplySandboxAction(action: Int, param: Int): Boolean
+
+    // v2.1.0 Native In-Game F3/F5 Menu Integration
+    external fun nativeSetIngameMenuFlags(mask: Int)
+    external fun nativeConsumeIngameMenuAction(): Int
 }

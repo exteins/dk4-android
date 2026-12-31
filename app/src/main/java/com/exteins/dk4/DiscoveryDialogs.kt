@@ -1,13 +1,10 @@
 package com.exteins.dk4
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.graphics.Typeface
 import android.view.Gravity
-import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.text.NumberFormat
@@ -16,9 +13,8 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * UI dialogs for Phase 2 Extended Discovery & Rumor System (210+ discoveries):
- * 1) Celebration Discovery Card popup when a new discovery is found via ocean Search.
- * 2) 5-Category / 7-Sea Explorer's Encyclopedia, Tavern Rumor Notebook & Port Guild Report UI.
+ * UI dialogs for Phase 2 Extended Discovery & Rumor System (210+ discoveries),
+ * restyled in authentic DH4PK Dk4Theme antique-brass book/plaque aesthetic.
  */
 object DiscoveryDialogs {
 
@@ -33,7 +29,7 @@ object DiscoveryDialogs {
     }
 
     /**
-     * Rich celebration popup shown immediately upon discovering a new landmark/creature/relic.
+     * Rich discovery plaque popup shown upon discovering or inspecting a landmark/creature/relic.
      */
     fun showDiscoveryCardDialog(
         activity: Activity,
@@ -43,98 +39,72 @@ object DiscoveryDialogs {
         onOpenJournal: (() -> Unit)? = null,
         onDismiss: () -> Unit = {}
     ) {
-        val d = activity.resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        fun dp(v: Int) = Dk4Theme.dp(activity, v)
+        val stars = DiscoveryEngine.starsText(discovery.stars)
+        val coord = DiscoveryEngine.formatCoord(discovery.lat, discovery.lon)
 
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFFFFF9EC.toInt())
-        }
-
-        // Top Nautical Banner
-        val banner = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF15324E.toInt())
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            addView(TextView(activity).apply {
-                text = if (isNewDiscovery) {
-                    "✨ 새로운 대발견물 발견!"
-                } else {
-                    "📖 대발견물 기록"
-                }
-                textSize = 11.5f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(0xFFFFD86B.toInt())
-            })
-            addView(TextView(activity).apply {
-                text = "${discovery.catIcon} ${discovery.name}"
-                textSize = 18f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(0xFFFFFFFF.toInt())
-                setPadding(0, dp(3), 0, dp(2))
-            })
-            addView(TextView(activity).apply {
-                val stars = DiscoveryEngine.starsText(discovery.stars)
-                val coord = DiscoveryEngine.formatCoord(discovery.lat, discovery.lon)
-                text = "$stars   |   ${discovery.seaName} ($coord)   |   ${discovery.catName}"
-                textSize = 11.5f
-                setTextColor(0xFFCDE6FF.toInt())
-            })
-        }
-        root.addView(banner)
-
-        // Lore & Details Body
-        val body = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-        }
-
-        body.addView(TextView(activity).apply {
-            text = discovery.lore
-            textSize = 13f
-            setTextColor(0xFF232323.toInt())
-            setLineSpacing(dp(3).toFloat(), 1.0f)
-            setPadding(0, 0, 0, dp(10))
-        })
-
-        // Rumor Quote Box
-        body.addView(TextView(activity).apply {
-            text = "📜 주점·도서관 기록: \"${discovery.rumor}\""
-            textSize = 11.5f
-            setTypeface(null, Typeface.ITALIC)
-            setTextColor(0xFF5A4A2E.toInt())
-            setBackgroundColor(0xFFF3E8CF.toInt())
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-        })
-
-        // Reward & Rank Box
-        val reported = engine.isReported(discovery.id)
-        val statusText = if (reported) {
-            "✅ 항구 길드 보고 완료 (보상 ${fmtGold(discovery.rewardGold.toLong())}G 수령)"
-        } else {
-            "💰 항구 입항 후 길드 보고 보상: +${fmtGold(discovery.rewardGold.toLong())}G"
-        }
-        body.addView(TextView(activity).apply {
-            text = "$statusText\n🏆 ${engine.currentRankTitle()}  (${engine.discoveredCount()} / ${engine.totalCount()})"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(if (reported) 0xFF1F6F3D.toInt() else 0xFF8C4A00.toInt())
-            setPadding(0, dp(10), 0, 0)
-        })
-
-        root.addView(body)
-
-        val builder = AlertDialog.Builder(activity)
-            .setView(ScrollView(activity).apply { addView(root) })
-            .setPositiveButton("확인", null)
-            .setOnDismissListener { onDismiss() }
-
+        val footer = mutableListOf<Dk4Theme.DialogFooterBtn>()
         if (onOpenJournal != null) {
-            builder.setNeutralButton("📖 대발견물 도감") { _, _ ->
+            footer.add(Dk4Theme.DialogFooterBtn("📖 대발견물 도감", Dk4Theme.BtnStyle.PRIMARY, dismissAfter = true) {
                 onOpenJournal()
-            }
+            })
         }
-        builder.show()
+        footer.add(Dk4Theme.DialogFooterBtn("확인", Dk4Theme.BtnStyle.GOLD, dismissAfter = true))
+
+        Dk4Theme.showDialog(
+            activity = activity,
+            title = if (isNewDiscovery) "✨ 새로운 대발견물 발견!" else "📖 대발견물 기록",
+            subtitle = "${discovery.seaName} ($coord)  ·  ${discovery.catName}  ·  $stars",
+            useMaxHeight = false,
+            footerButtons = footer,
+            onDismiss = onDismiss
+        ) { body, _, _, _ ->
+            // Nameplate Card
+            val plaque = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD_GOLD, Dk4Theme.BORDER_GOLD_BRIGHT, 14, 12)
+            plaque.addView(Dk4Theme.makeTitleText(activity, "${discovery.catIcon} ${discovery.name}", Dk4Theme.TEXT_GOLD, 17f))
+            plaque.addView(Dk4Theme.makeBodyText(activity, discovery.lore, Dk4Theme.TEXT_PRIMARY, 13f).apply {
+                setPadding(0, dp(8), 0, 0)
+            })
+            body.addView(plaque, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) })
+
+            // Rumor Quote Card
+            val quoteCard = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD_ALT, Dk4Theme.BORDER_BRASS_DIM, 12, 9)
+            quoteCard.addView(Dk4Theme.makeTitleText(activity, "📜 주점 · 도서관 기록", Dk4Theme.TEXT_SKY, 11f))
+            quoteCard.addView(Dk4Theme.makeBodyText(activity, "\"${discovery.rumor}\"", Dk4Theme.TEXT_SECONDARY, 11.5f).apply {
+                setTypeface(null, Typeface.ITALIC)
+                setPadding(0, dp(3), 0, 0)
+            })
+            body.addView(quoteCard, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) })
+
+            // Reward & Rank Card
+            val reported = engine.isReported(discovery.id)
+            val statusCard = Dk4Theme.makeCard(
+                activity,
+                if (reported) Dk4Theme.BG_CARD_EMERALD else Dk4Theme.BG_CARD_NAVY,
+                if (reported) Dk4Theme.BORDER_EMERALD else Dk4Theme.BORDER_NAVY,
+                12, 9
+            )
+            statusCard.addView(Dk4Theme.makeTitleText(
+                activity,
+                if (reported) "✅ 항구 길드 보고 완료 (+${fmtGold(discovery.rewardGold.toLong())}G 수령)"
+                else "💰 항구 입항 후 길드 보고 보상: +${fmtGold(discovery.rewardGold.toLong())}G",
+                if (reported) Dk4Theme.TEXT_EMERALD else Dk4Theme.TEXT_GOLD,
+                12.5f
+            ))
+            statusCard.addView(Dk4Theme.makeBodyText(
+                activity,
+                "🏆 현재 칭호: ${engine.currentRankTitle()}  (${engine.discoveredCount()} / ${engine.totalCount()})",
+                Dk4Theme.TEXT_SECONDARY,
+                11.5f
+            ).apply { setPadding(0, dp(3), 0, 0) })
+            body.addView(statusCard)
+        }
     }
 
     /**
@@ -153,423 +123,329 @@ object DiscoveryDialogs {
         obsStat: Int,
         onDismiss: () -> Unit
     ) {
-        val d = activity.resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        fun dp(v: Int) = Dk4Theme.dp(activity, v)
 
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(6), dp(10), dp(4))
-        }
+        Dk4Theme.showDialog(
+            activity = activity,
+            title = "🗿 대발견물 도감 & 소문 수첩",
+            subtitle = "${engine.currentRankTitle()}  ·  탐색 반경 ${"%.1f".format(engine.detectionRadiusDeg(obsStat))}°",
+            useMaxHeight = true,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("닫기", Dk4Theme.BtnStyle.GOLD, dismissAfter = true)
+            ),
+            onDismiss = onDismiss
+        ) { body, outerScroll, subtitleView, _ ->
 
-        // 1) Explorer Header Summary Card
-        val headerCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF142A40.toInt())
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-        }
-        val headerLine1 = TextView(activity).apply {
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(0xFFFFDF7A.toInt())
-        }
-        val headerLine2 = TextView(activity).apply {
-            textSize = 11f
-            setTextColor(0xFFE3F0FF.toInt())
-            setPadding(0, dp(2), 0, 0)
-        }
-        val headerLine3 = TextView(activity).apply {
-            textSize = 10.5f
-            setTextColor(0xFFA8CCE8.toInt())
-            setPadding(0, dp(2), 0, 0)
-        }
-        headerCard.addView(headerLine1)
-        headerCard.addView(headerLine2)
-        headerCard.addView(headerLine3)
-        root.addView(headerCard, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(6) })
+            // 1) Compact Explorer Summary Bar
+            val summaryCard = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD_NAVY, Dk4Theme.BORDER_NAVY, 11, 8)
+            val summaryLine1 = Dk4Theme.makeTitleText(activity, "", Dk4Theme.TEXT_GOLD, 12.5f)
+            val summaryLine2 = Dk4Theme.makeBodyText(activity, "", Dk4Theme.TEXT_SECONDARY, 11f)
+            summaryCard.addView(summaryLine1)
+            summaryCard.addView(summaryLine2.apply { setPadding(0, dp(2), 0, 0) })
+            body.addView(summaryCard, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) })
 
-        // 2) Context Action Row (Port Report + Tavern Rumor, or Ocean Search)
-        val actionBar = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val primaryActionBtn = Button(activity).apply {
-            isAllCaps = false
-            textSize = 11f
-            setPadding(dp(6), dp(2), dp(6), dp(2))
-            minHeight = dp(34)
-            minimumHeight = dp(34)
-        }
-        val secondaryActionBtn = Button(activity).apply {
-            isAllCaps = false
-            textSize = 11f
-            setPadding(dp(6), dp(2), dp(6), dp(2))
-            minHeight = dp(34)
-            minimumHeight = dp(34)
-        }
-        actionBar.addView(primaryActionBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
-        actionBar.addView(secondaryActionBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(actionBar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(5) })
-
-        // 3) Main Tabs: Rumors | Discovered | All 210
-        val tabBar = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val tabRumorBtn = Button(activity).apply {
-            isAllCaps = false; textSize = 11f; minHeight = dp(32); minimumHeight = dp(32)
-        }
-        val tabFoundBtn = Button(activity).apply {
-            isAllCaps = false; textSize = 11f; minHeight = dp(32); minimumHeight = dp(32)
-        }
-        val tabAllBtn = Button(activity).apply {
-            isAllCaps = false; textSize = 11f; minHeight = dp(32); minimumHeight = dp(32)
-        }
-        tabBar.addView(tabRumorBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        tabBar.addView(tabFoundBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        tabBar.addView(tabAllBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(tabBar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(4) })
-
-        // 4) Sea & Category Filter Strips
-        var activeTab = if (engine.unreportedCount() > 0 || engine.discoveredCount() > 0) 1 else 0
-        var filterSea = -1   // -1 = all, 0..6
-        var filterCat = -1   // -1 = all, 0..4
-
-        val seaStrip = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        val seaScroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(seaStrip)
-        }
-        root.addView(seaScroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(3) })
-
-        val catStrip = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        val catScroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(catStrip)
-        }
-        root.addView(catScroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(4) })
-
-        // 5) Entry List inside single outer ScrollView (prevents clipping on landscape phones!)
-        val listBox = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(2), dp(2), dp(2), dp(14))
-        }
-        root.addView(listBox, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        val outerScroll = ScrollView(activity).apply {
-            isScrollbarFadingEnabled = false
-            addView(root)
-        }
-
-        lateinit var renderAll: () -> Unit
-
-        fun makeChip(label: String, selected: Boolean, onClick: () -> Unit): TextView {
-            return TextView(activity).apply {
-                text = label
-                textSize = 10.5f
-                setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(if (selected) 0xFFFFFFFF.toInt() else 0xFF2B3E50.toInt())
-                setBackgroundColor(if (selected) 0xFF1F5A8A.toInt() else 0xFFE4ECF2.toInt())
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-                isClickable = true
-                setOnClickListener { onClick() }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(4) }
+            // 2) Context Action Row (Port Report + Tavern Rumor, or Ocean Search)
+            val actionBar = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
             }
-        }
+            val primaryActionBtn = Dk4Theme.makeButton(activity, "", Dk4Theme.BtnStyle.EMERALD, 11.5f, 8, 8)
+            val secondaryActionBtn = Dk4Theme.makeButton(activity, "", Dk4Theme.BtnStyle.PRIMARY, 11.5f, 8, 8)
+            actionBar.addView(primaryActionBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
+            actionBar.addView(secondaryActionBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            body.addView(actionBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) })
 
-        renderAll = render@{
-            val total = engine.totalCount().coerceAtLeast(1)
-            val found = engine.discoveredCount()
-            val pct = ((found * 100.0) / total).roundToInt()
-            val unrepCnt = engine.unreportedCount()
-            val unrepGold = engine.unreportedGoldTotal()
+            // 3) Main Tabs: Rumors | Discovered | All 210
+            var activeTab = if (engine.unreportedCount() > 0 || engine.discoveredCount() > 0) 1 else 0
+            var filterSea = -1
+            var filterCat = -1
 
-            headerLine1.text = "${engine.currentRankTitle()}   ($found / $total · $pct%)"
-            headerLine2.text = "미보고 ${unrepCnt}건 (+${fmtGold(unrepGold.toLong())}G) | 소문 ${engine.rumorCount()}건 | 누적 ${fmtGold(engine.totalGoldEarned)}G"
-            val locText = if (inPort) {
-                val seaLabel = Dh4GuideData.SEA_AREA_NAMES.getOrElse(portSeaArea) { "" }
-                "현재 항구: ${if (portName.isNotEmpty()) portName else "정박 중"} ($seaLabel)"
-            } else {
-                "현재 해역: ${DiscoveryEngine.formatCoord(playerLat.roundToInt(), playerLon.roundToInt())}"
+            val tabBar = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
             }
-            headerLine3.text = "👁 관찰력(지+운): $obsStat (탐색 반경 ${"%.1f".format(engine.detectionRadiusDeg(obsStat))}°)  |  $locText"
+            lateinit var renderAll: () -> Unit
 
-            // Context Action Buttons
-            if (inPort) {
-                primaryActionBtn.text = if (unrepCnt > 0) {
-                    "📜 길드 일괄 보고 (+${fmtGold(unrepGold.toLong())}G)"
+            val tabRumorBtn = Dk4Theme.makeTabButton(activity, "📜 소문") { activeTab = 0; renderAll(); outerScroll.scrollTo(0, 0) }
+            val tabFoundBtn = Dk4Theme.makeTabButton(activity, "🏛 도감") { activeTab = 1; renderAll(); outerScroll.scrollTo(0, 0) }
+            val tabAllBtn = Dk4Theme.makeTabButton(activity, "🌍 전체") { activeTab = 2; renderAll(); outerScroll.scrollTo(0, 0) }
+            tabBar.addView(tabRumorBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+            tabBar.addView(tabFoundBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+            tabBar.addView(tabAllBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            body.addView(tabBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(5) })
+
+            // 4) Sea & Category Filter Strips
+            val seaStrip = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            body.addView(HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(seaStrip)
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4) })
+
+            val catStrip = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            body.addView(HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(catStrip)
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) })
+
+            // 5) Entry List
+            val listBox = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(2), 0, dp(8))
+            }
+            body.addView(listBox, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+
+            renderAll = render@{
+                val total = engine.totalCount().coerceAtLeast(1)
+                val found = engine.discoveredCount()
+                val pct = ((found * 100.0) / total).roundToInt()
+                val unrepCnt = engine.unreportedCount()
+                val unrepGold = engine.unreportedGoldTotal()
+
+                val locText = if (inPort) {
+                    val seaLabel = Dh4GuideData.SEA_AREA_NAMES.getOrElse(portSeaArea) { "" }
+                    "현재 항구: ${if (portName.isNotEmpty()) portName else "정박 중"} ($seaLabel)"
                 } else {
-                    "📜 미보고 발견물 없음"
+                    "현재 해역: ${DiscoveryEngine.formatCoord(playerLat.roundToInt(), playerLon.roundToInt())}"
                 }
-                primaryActionBtn.isEnabled = unrepCnt > 0
-                primaryActionBtn.setOnClickListener {
-                    val res = engine.reportAllPending()
-                    if (res.count > 0) {
+                subtitleView.text = "👁 관찰력(지+운) $obsStat · 탐색 반경 ${"%.1f".format(engine.detectionRadiusDeg(obsStat))}°  |  $locText"
+                summaryLine1.text = "🏆 ${engine.currentRankTitle()}   ($found / $total · $pct%)"
+                summaryLine2.text = "미보고 ${unrepCnt}건 (+${fmtGold(unrepGold.toLong())}G)  ·  소문 ${engine.rumorCount()}건  ·  누적 보상 ${fmtGold(engine.totalGoldEarned)}G"
+
+                // Context Action Buttons
+                if (inPort) {
+                    primaryActionBtn.text = if (unrepCnt > 0) "📜 길드 일괄 보고 (+${fmtGold(unrepGold.toLong())}G)" else "📜 미보고 발견물 없음"
+                    primaryActionBtn.alpha = if (unrepCnt > 0) 1.0f else 0.55f
+                    primaryActionBtn.setOnClickListener {
+                        val res = engine.reportAllPending()
+                        if (res.count > 0) {
+                            Toast.makeText(activity, "💰 대발견물 ${res.count}건 보고 완료! +${fmtGold(res.goldEarned.toLong())}G 획득 (${res.rankTitle})", Toast.LENGTH_LONG).show()
+                            renderAll()
+                        } else {
+                            Toast.makeText(activity, "보고할 대발견물이 없거나 게임이 로드되지 않았습니다.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
+                    val seaLabel = Dh4GuideData.SEA_AREA_NAMES.getOrElse(portSeaArea) { "해역" }
+                    secondaryActionBtn.text = "🍺 주점 소문 듣기 ($seaLabel)"
+                    secondaryActionBtn.alpha = if (portSeaArea in 0..6) 1.0f else 0.55f
+                    secondaryActionBtn.setOnClickListener {
+                        if (portSeaArea !in 0..6) return@setOnClickListener
+                        val unlocked = engine.collectPortRumors(portId, portSeaArea, manualRequest = true)
+                        if (unlocked.isNotEmpty()) {
+                            val names = unlocked.joinToString(", ") { it.name }
+                            Toast.makeText(activity, "📜 새 탐험 소문 ${unlocked.size}건 입수: $names", Toast.LENGTH_LONG).show()
+                            activeTab = 0
+                            filterSea = portSeaArea
+                            renderAll()
+                        } else {
+                            Toast.makeText(activity, "$seaLabel 해역의 모든 소문을 이미 수집했습니다!", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else {
+                    primaryActionBtn.text = "🔍 현재 위치 정밀 탐색"
+                    primaryActionBtn.alpha = 1.0f
+                    primaryActionBtn.setOnClickListener {
+                        when (val res = engine.trySearchAt(playerLat, playerLon, obsStat)) {
+                            is DiscoveryEngine.SearchOutcome.Discovered -> {
+                                renderAll()
+                                showDiscoveryCardDialog(activity, engine, res.discovery, isNewDiscovery = true)
+                            }
+                            is DiscoveryEngine.SearchOutcome.NeedsHigherObs -> {
+                                Toast.makeText(activity, "👁 희귀 대발견물 감지! 관찰력 ${res.discovery.minObs}+ 필요 (현재 ${res.curObs}) — 더 가까이 접근해 보세요", Toast.LENGTH_LONG).show()
+                            }
+                            is DiscoveryEngine.SearchOutcome.WarmHint -> {
+                                Toast.makeText(activity, "🧭 파수대 보고: ${res.compass}쪽 약 ${"%.1f".format(res.distDeg)}° 방향에 미발견 기척!", Toast.LENGTH_LONG).show()
+                            }
+                            DiscoveryEngine.SearchOutcome.NothingNearby -> {
+                                Toast.makeText(activity, "주변 해역에는 미발견 대발견물 반응이 없습니다.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+
+                    secondaryActionBtn.text = if (unrepCnt > 0) "🏛 미보고 ${unrepCnt}건 (입항 시 보고)" else "🏛 항구 입항 시 보고·소문"
+                    secondaryActionBtn.alpha = 0.85f
+                    secondaryActionBtn.setOnClickListener {
                         Toast.makeText(
                             activity,
-                            "💰 대발견물 ${res.count}건 보고 완료! +${fmtGold(res.goldEarned.toLong())}G 획득 (${res.rankTitle})",
-                            Toast.LENGTH_LONG
+                            if (unrepCnt > 0) "아무 항구에나 입항해 도감을 열면 +${fmtGold(unrepGold.toLong())}G를 즉시 받을 수 있습니다!"
+                            else "항구에 입항하면 주점·도서관 소문을 듣고 발견물을 보고할 수 있습니다.",
+                            Toast.LENGTH_SHORT
                         ).show()
-                        renderAll()
-                    } else {
-                        Toast.makeText(activity, "보고할 대발견물이 없거나 게임이 로드되지 않았습니다.", Toast.LENGTH_SHORT).show()
                     }
                 }
 
-                val seaLabel = Dh4GuideData.SEA_AREA_NAMES.getOrElse(portSeaArea) { "해역" }
-                secondaryActionBtn.text = "🍺 주점 소문 듣기 ($seaLabel)"
-                secondaryActionBtn.isEnabled = portSeaArea in 0..6
-                secondaryActionBtn.setOnClickListener {
-                    val unlocked = engine.collectPortRumors(portId, portSeaArea, manualRequest = true)
-                    if (unlocked.isNotEmpty()) {
-                        val names = unlocked.joinToString(", ") { it.name }
-                        Toast.makeText(activity, "📜 새 탐험 소문 ${unlocked.size}건 입수: $names", Toast.LENGTH_LONG).show()
-                        activeTab = 0
-                        filterSea = portSeaArea
-                        renderAll()
-                    } else {
-                        Toast.makeText(activity, "$seaLabel 해역의 모든 소문을 이미 수집했습니다!", Toast.LENGTH_SHORT).show()
+                // Tab labels & active styling
+                val rumorPendingCount = engine.allEntries().count { engine.hasRumor(it.id) && !engine.isDiscovered(it.id) }
+                tabRumorBtn.text = "📜 소문 ($rumorPendingCount)"
+                tabFoundBtn.text = "🏛 도감 ($found)"
+                tabAllBtn.text = "🌍 전체 (${engine.totalCount()})"
+                Dk4Theme.styleTabButton(activity, tabRumorBtn, activeTab == 0)
+                Dk4Theme.styleTabButton(activity, tabFoundBtn, activeTab == 1)
+                Dk4Theme.styleTabButton(activity, tabAllBtn, activeTab == 2)
+
+                // Sea Chips
+                seaStrip.removeAllViews()
+                fun addSeaChip(lbl: String, seaVal: Int) {
+                    val c = Dk4Theme.makeChip(activity, lbl, filterSea == seaVal) { filterSea = seaVal; renderAll() }
+                    seaStrip.addView(c, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(4) })
+                }
+                addSeaChip("전해역", -1)
+                Dh4GuideData.SEA_AREA_NAMES.forEachIndexed { idx, name -> addSeaChip(name, idx) }
+
+                // Category Chips
+                catStrip.removeAllViews()
+                fun addCatChip(lbl: String, catVal: Int) {
+                    val c = Dk4Theme.makeChip(activity, lbl, filterCat == catVal) { filterCat = catVal; renderAll() }
+                    catStrip.addView(c, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(4) })
+                }
+                addCatChip("전분류", -1)
+                DiscoveryEngine.CATEGORY_NAMES.forEachIndexed { idx, name ->
+                    addCatChip("${DiscoveryEngine.CATEGORY_ICONS[idx]} $name", idx)
+                }
+
+                // Filtered Entry List
+                listBox.removeAllViews()
+                val all = engine.allEntries().filter { e ->
+                    (filterSea == -1 || e.seaArea == filterSea) &&
+                        (filterCat == -1 || e.category == filterCat)
+                }
+                val shown = when (activeTab) {
+                    0 -> all.filter { engine.hasRumor(it.id) && !engine.isDiscovered(it.id) }
+                    1 -> all.filter { engine.isDiscovered(it.id) }
+                        .sortedWith(compareBy<DiscoveryEngine.Discovery> { engine.isReported(it.id) }.thenByDescending { it.stars })
+                    else -> all
+                }
+
+                if (shown.isEmpty()) {
+                    val emptyCard = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD_ALT, Dk4Theme.BORDER_BRASS_DIM, 14, 18)
+                    val emptyMsg = when (activeTab) {
+                        0 -> "수집된 미발견 소문이 없습니다.\n항구에 입항하거나 상단 [🍺 주점 소문 듣기]를 눌러 단서를 얻어보세요!"
+                        1 -> "아직 발견한 대발견물이 없습니다.\n소문을 따라 해역에 접근한 뒤 해상 [탐색] 버튼을 눌러보세요!"
+                        else -> "선택한 필터 조건에 해당하는 항목이 없습니다."
                     }
+                    emptyCard.addView(Dk4Theme.makeBodyText(activity, emptyMsg, Dk4Theme.TEXT_MUTED, 12f).apply {
+                        gravity = Gravity.CENTER
+                    })
+                    listBox.addView(emptyCard)
+                    return@render
                 }
-            } else {
-                primaryActionBtn.text = "🔍 현재 위치 정밀 탐색"
-                primaryActionBtn.isEnabled = true
-                primaryActionBtn.setOnClickListener {
-                    when (val res = engine.trySearchAt(playerLat, playerLon, obsStat)) {
-                        is DiscoveryEngine.SearchOutcome.Discovered -> {
-                            renderAll()
-                            showDiscoveryCardDialog(activity, engine, res.discovery, isNewDiscovery = true)
-                        }
-                        is DiscoveryEngine.SearchOutcome.NeedsHigherObs -> {
-                            Toast.makeText(
-                                activity,
-                                "👁 근처에 희귀 대발견물이 있으나 관찰력(지+운) ${res.discovery.minObs} 이상 필요 (현재 ${res.curObs}) — 더 가까이 접근해 탐색해 보세요!",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                        is DiscoveryEngine.SearchOutcome.WarmHint -> {
-                            Toast.makeText(
-                                activity,
-                                "🧭 파수대 보고: ${res.compass}쪽 약 ${"%.1f".format(res.distDeg)}° 방향에 미발견 기척이 있습니다!",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                        DiscoveryEngine.SearchOutcome.NothingNearby -> {
-                            Toast.makeText(activity, "주변 해역에는 미발견 대발견물 반응이 없습니다.", Toast.LENGTH_SHORT).show()
-                        }
+
+                for (item in shown) {
+                    val isFound = engine.isDiscovered(item.id)
+                    val isRep = engine.isReported(item.id)
+                    val isRumor = engine.hasRumor(item.id)
+                    val stars = DiscoveryEngine.starsText(item.stars)
+                    val coordStr = DiscoveryEngine.formatCoord(item.lat, item.lon)
+
+                    val (fill, stroke) = when {
+                        isFound && !isRep -> Dk4Theme.BG_CARD_GOLD to Dk4Theme.BORDER_GOLD_BRIGHT
+                        isFound -> Dk4Theme.BG_CARD_EMERALD to Dk4Theme.BORDER_EMERALD
+                        isRumor -> Dk4Theme.BG_CARD_NAVY to Dk4Theme.BORDER_NAVY
+                        else -> Dk4Theme.BG_CARD_ALT to Dk4Theme.BORDER_BRASS_DIM
                     }
-                }
+                    val card = Dk4Theme.makeCard(activity, fill, stroke, 11, 8)
 
-                secondaryActionBtn.text = if (unrepCnt > 0) {
-                    "🏛 미보고 ${unrepCnt}건 (입항 시 보고)"
-                } else {
-                    "🏛 항구 입항 시 보고·소문"
-                }
-                secondaryActionBtn.isEnabled = true
-                secondaryActionBtn.setOnClickListener {
-                    Toast.makeText(
-                        activity,
-                        if (unrepCnt > 0) "아무 항구에나 입항해 도감을 열면 +${fmtGold(unrepGold.toLong())}G를 즉시 받을 수 있습니다!"
-                        else "항구에 입항하면 해역 주점·도서관 소문을 듣고 발견물을 보고할 수 있습니다.",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-
-            // Tab labels & highlights
-            val rumorPendingCount = engine.allEntries().count { engine.hasRumor(it.id) && !engine.isDiscovered(it.id) }
-            tabRumorBtn.text = "📜 소문 ($rumorPendingCount)"
-            tabFoundBtn.text = "🏛 도감 ($found)"
-            tabAllBtn.text = "🌍 전체 (${engine.totalCount()})"
-            tabRumorBtn.alpha = if (activeTab == 0) 1.0f else 0.65f
-            tabFoundBtn.alpha = if (activeTab == 1) 1.0f else 0.65f
-            tabAllBtn.alpha = if (activeTab == 2) 1.0f else 0.65f
-
-            // Filter Chips: Seas
-            seaStrip.removeAllViews()
-            seaStrip.addView(makeChip("전해역", filterSea == -1) { filterSea = -1; renderAll() })
-            Dh4GuideData.SEA_AREA_NAMES.forEachIndexed { idx, name ->
-                val shortName = name.replace("아프리카", "아프리")
-                seaStrip.addView(makeChip(shortName, filterSea == idx) { filterSea = idx; renderAll() })
-            }
-
-            // Filter Chips: Categories
-            catStrip.removeAllViews()
-            catStrip.addView(makeChip("전분류", filterCat == -1) { filterCat = -1; renderAll() })
-            DiscoveryEngine.CATEGORY_NAMES.forEachIndexed { idx, name ->
-                val icon = DiscoveryEngine.CATEGORY_ICONS[idx]
-                catStrip.addView(makeChip("$icon$name", filterCat == idx) { filterCat = idx; renderAll() })
-            }
-
-            // Filtered Entry List
-            listBox.removeAllViews()
-            val all = engine.allEntries().filter { e ->
-                (filterSea == -1 || e.seaArea == filterSea) &&
-                    (filterCat == -1 || e.category == filterCat)
-            }
-            val shown = when (activeTab) {
-                0 -> all.filter { engine.hasRumor(it.id) && !engine.isDiscovered(it.id) }
-                1 -> all.filter { engine.isDiscovered(it.id) }
-                    .sortedWith(compareBy<DiscoveryEngine.Discovery> { engine.isReported(it.id) }.thenByDescending { it.stars })
-                else -> all
-            }
-
-            if (shown.isEmpty()) {
-                val emptyMsg = when (activeTab) {
-                    0 -> "수집된 미발견 소문이 없습니다.\n항구에 입항하거나 상단 [🍺 주점 소문 듣기]를 눌러 단서를 얻어보세요!"
-                    1 -> "아직 발견한 대발견물이 없습니다.\n소문을 따라 해역에 접근한 뒤 해상 [탐색] 버튼을 눌러보세요!"
-                    else -> "선택한 필터 조건에 해당하는 항목이 없습니다."
-                }
-                listBox.addView(TextView(activity).apply {
-                    text = emptyMsg
-                    textSize = 12f
-                    setTextColor(0xFF666666.toInt())
-                    gravity = Gravity.CENTER
-                    setPadding(dp(12), dp(28), dp(12), dp(28))
-                })
-                return@render
-            }
-
-            for (item in shown) {
-                val isFound = engine.isDiscovered(item.id)
-                val isRep = engine.isReported(item.id)
-                val isRumor = engine.hasRumor(item.id)
-                val stars = DiscoveryEngine.starsText(item.stars)
-                val coordStr = DiscoveryEngine.formatCoord(item.lat, item.lon)
-
-                val card = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    val bg = when {
-                        isFound && !isRep -> 0xFFFFF4D9.toInt()
-                        isFound -> 0xFFEAF7EE.toInt()
-                        isRumor -> 0xFFF3F6FA.toInt()
-                        else -> 0xFFF5F5F5.toInt()
-                    }
-                    setBackgroundColor(bg)
-                    setPadding(dp(9), dp(7), dp(9), dp(7))
-                }
-
-                when {
-                    isFound -> {
-                        val badge = if (isRep) "✅ 보고완료" else "💰 미보고 +${fmtGold(item.rewardGold.toLong())}G"
-                        card.addView(TextView(activity).apply {
-                            text = "${item.catIcon} ${item.name}  $stars   [$badge]"
-                            textSize = 12f
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(if (isRep) 0xFF1A5A32.toInt() else 0xFF8C4A00.toInt())
-                        })
-                        card.addView(TextView(activity).apply {
-                            text = "${item.seaName} ($coordStr) · ${item.catName}"
-                            textSize = 10.5f
-                            setTextColor(0xFF4A5A6A.toInt())
-                        })
-                        card.addView(TextView(activity).apply {
-                            text = item.lore
-                            textSize = 11f
-                            setTextColor(0xFF2B2B2B.toInt())
-                            setPadding(0, dp(2), 0, 0)
-                        })
-                        card.isClickable = true
-                        card.setOnClickListener {
-                            showDiscoveryCardDialog(activity, engine, item, isNewDiscovery = false)
-                        }
-                    }
-
-                    isRumor -> {
-                        card.addView(TextView(activity).apply {
-                            text = "📜 ${item.catIcon} ${item.name}  $stars  (${item.seaName})"
-                            textSize = 12f
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(0xFF1B3F66.toInt())
-                        })
-                        card.addView(TextView(activity).apply {
-                            text = "\"${item.rumor}\""
-                            textSize = 11f
-                            setTypeface(null, Typeface.ITALIC)
-                            setTextColor(0xFF333333.toInt())
-                            setPadding(0, dp(2), 0, dp(2))
-                        })
-                        val hintParts = ArrayList<String>()
-                        hintParts.add("예상 보상 +${fmtGold(item.rewardGold.toLong())}G")
-                        if (item.minObs > 0) hintParts.add("권장 관찰력 ${item.minObs}+")
-                        if (config.discoveryCoordHintEnabled) {
-                            val dLat = item.lat - playerLat
-                            val dLon = deltaLon(playerLon, item.lon.toDouble())
-                            val dist = hypot(dLat, dLon)
-                            val dir = DiscoveryEngine.compassName(dLat, dLon)
-                            hintParts.add("📍 $coordStr ($dir ${"%.1f".format(dist)}°)")
-                        } else {
-                            hintParts.add("📍 소문 추리 모드")
-                        }
-                        card.addView(TextView(activity).apply {
-                            text = hintParts.joinToString("  |  ")
-                            textSize = 10f
-                            setTextColor(0xFF5A6B7C.toInt())
-                        })
-                    }
-
-                    else -> {
-                        val title = if (config.discoveryCoordHintEnabled) {
-                            "❓ ${item.name}  $stars  ($coordStr)"
-                        } else {
-                            "❓ ???  $stars  (${item.seaName} · ${item.catName})"
-                        }
-                        card.addView(TextView(activity).apply {
-                            text = title
-                            textSize = 11.5f
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(0xFF666666.toInt())
-                        })
-                        card.addView(TextView(activity).apply {
-                            text = if (config.discoveryCoordHintEnabled) {
-                                "\"${item.rumor}\""
-                            } else {
-                                "${item.seaName} 해역 항구의 주점·도서관에서 소문을 수집하거나 직접 탐색하세요."
+                    when {
+                        isFound -> {
+                            val top = LinearLayout(activity).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                gravity = Gravity.CENTER_VERTICAL
                             }
-                            textSize = 10.5f
-                            setTextColor(0xFF7A7A7A.toInt())
-                            setPadding(0, dp(1), 0, 0)
-                        })
+                            top.addView(
+                                Dk4Theme.makeTitleText(
+                                    activity,
+                                    "${item.catIcon} ${item.name}  $stars",
+                                    if (isRep) Dk4Theme.TEXT_EMERALD else Dk4Theme.TEXT_GOLD,
+                                    12.5f
+                                ),
+                                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
+                            )
+                            top.addView(Dk4Theme.makeBadge(
+                                activity,
+                                if (isRep) "✅ 보고완료" else "💰 +${fmtGold(item.rewardGold.toLong())}G",
+                                0xFF14181F.toInt(),
+                                if (isRep) Dk4Theme.TEXT_EMERALD else Dk4Theme.TEXT_GOLD,
+                                stroke
+                            ))
+                            card.addView(top)
+                            card.addView(Dk4Theme.makeBodyText(activity, "${item.seaName} ($coordStr) · ${item.catName}", Dk4Theme.TEXT_MUTED, 10.5f).apply {
+                                setPadding(0, dp(2), 0, 0)
+                            })
+                            card.addView(Dk4Theme.makeBodyText(activity, item.lore, Dk4Theme.TEXT_SECONDARY, 11.5f).apply {
+                                setPadding(0, dp(3), 0, 0)
+                            })
+                            card.isClickable = true
+                            card.setOnClickListener {
+                                showDiscoveryCardDialog(activity, engine, item, isNewDiscovery = false)
+                            }
+                        }
+
+                        isRumor -> {
+                            card.addView(Dk4Theme.makeTitleText(activity, "📜 ${item.catIcon} ${item.name}  $stars  (${item.seaName})", Dk4Theme.TEXT_SKY, 12.5f))
+                            card.addView(Dk4Theme.makeBodyText(activity, "\"${item.rumor}\"", Dk4Theme.TEXT_PRIMARY, 11.5f).apply {
+                                setTypeface(null, Typeface.ITALIC)
+                                setPadding(0, dp(3), 0, dp(3))
+                            })
+                            val hintParts = ArrayList<String>()
+                            hintParts.add("예상 보상 +${fmtGold(item.rewardGold.toLong())}G")
+                            if (item.minObs > 0) hintParts.add("권장 관찰력 ${item.minObs}+")
+                            if (config.discoveryCoordHintEnabled) {
+                                val dLat = item.lat - playerLat
+                                val dLon = deltaLon(playerLon, item.lon.toDouble())
+                                val dist = hypot(dLat, dLon)
+                                val dir = DiscoveryEngine.compassName(dLat, dLon)
+                                hintParts.add("📍 $coordStr ($dir ${"%.1f".format(dist)}°)")
+                            } else {
+                                hintParts.add("소문 추리 모드 (좌표 숨김)")
+                            }
+                            card.addView(Dk4Theme.makeBodyText(activity, hintParts.joinToString("  ·  "), Dk4Theme.TEXT_GOLD, 10.5f))
+                        }
+
+                        else -> {
+                            card.addView(Dk4Theme.makeTitleText(activity, "❓ ${item.catIcon} 미발견 (${item.seaName} · ${item.catName})  $stars", Dk4Theme.TEXT_MUTED, 12f))
+                            val sub = if (config.discoveryCoordHintEnabled) {
+                                "힌트: ${item.rumor}  |  📍 $coordStr"
+                            } else {
+                                "${item.seaName} 해역 항구의 주점·도서관에서 소문을 수집해 보세요."
+                            }
+                            card.addView(Dk4Theme.makeBodyText(activity, sub, Dk4Theme.TEXT_MUTED, 10.5f).apply {
+                                setPadding(0, dp(2), 0, 0)
+                            })
+                        }
                     }
+
+                    listBox.addView(card, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(5) })
                 }
-
-                listBox.addView(card, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(5) })
             }
+
+            renderAll()
         }
-
-        tabRumorBtn.setOnClickListener { activeTab = 0; renderAll() }
-        tabFoundBtn.setOnClickListener { activeTab = 1; renderAll() }
-        tabAllBtn.setOnClickListener { activeTab = 2; renderAll() }
-
-        renderAll()
-
-        AlertDialog.Builder(activity)
-            .setTitle("🗿 대발견물 도감 · 주점 소문 (${engine.discoveredCount()}/${engine.totalCount()})")
-            .setView(outerScroll)
-            .setPositiveButton("닫기", null)
-            .setOnDismissListener { onDismiss() }
-            .show()
     }
 }

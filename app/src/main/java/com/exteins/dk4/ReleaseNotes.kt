@@ -22,6 +22,18 @@ object ReleaseNotes {
 
     val HISTORY: List<VersionEntry> = listOf(
         VersionEntry(
+            version = "v2.1.0",
+            date = "2026-12-31",
+            title = "대항해시대4 인게임 풍 통합 UI 개편 & 게임 내 [정보(F3)] · [기능(F5)] 메뉴 직접 통합",
+            items = listOf(
+                "전 UI 대항해시대4 PK 인게임 풍 전면 통일 (Dk4Theme): 기본 안드로이드 흰색 팝업을 완전히 제거하고, 원작 인게임의 앤틱 브론즈·골드 이중 테두리, 로열 인디고-네이비 베벨 탭/버튼, 크림슨 포인트와 고대비 아이보리·골드 타이포그래피로 모든 화면을 일관성 있고 선명하게 개편",
+                "인게임 [정보(F3)] 메뉴 직접 통합 (리마스터 모드 기준, 개별 ON/OFF): 게임 내 실제 [정보] 메뉴 안에 '대발견물 도감', '전략 본부', '항해 일지'가 원작 메뉴 항목과 동일한 그래픽·효과음·조작으로 직접 추가되어 선택 시 즉시 열립니다",
+                "인게임 [기능(F5)] 메뉴 직접 통합: 게임 내 실제 [기능] 메뉴 안에 '리마스터 설정' 항목이 추가되어 언제든 바로 설정 센터를 열 수 있습니다 (원본/순정 모드에서는 원작 메뉴 그대로 유지)",
+                "가독성 & 조작성 대폭 향상: 작은 체크박스 대신 한눈에 들어오는 ON/OFF 브라스 배지 토글 카드, 넓은 반응형 다이얼로그 너비(화면 93%), 상단 헤더·하단 바 고정 + 중앙 단일 부드러운 스크롤 구조 적용",
+                "적용 대상: 실행 모드 선택, 리마스터 설정 센터, 대발견물 도감·발견 카드, 전략 본부, 항해 일지·도전과제·모드·샌드박스, 항구 편의, 자동항해, 동료·이벤트 가이드, 세계 현황, 세이브 슬롯, 음량, 키매핑, 패치노트 전체"
+            )
+        ),
+        VersionEntry(
             version = "v2.0.0",
             date = "2026-12-31",
             title = "리마스터 Phase 4 완결판 — 운하·밸런스·올스타·HD/OST 팩·40종 도전과제·항해일지·샌드박스 + 전 다이얼로그 스크롤 수정",
@@ -188,13 +200,7 @@ object ReleaseNotes {
     )
 
     fun showDialog(activity: Activity, onDismiss: () -> Unit = {}) {
-        val d = activity.resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
-
-        val content = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(12))
-        }
+        fun dp(v: Int) = Dk4Theme.dp(activity, v)
 
         val apkVer = HotPatchManager.currentApkVersion(activity)
         val patchVer = HotPatchManager.activePatchVersion(activity)
@@ -204,41 +210,41 @@ object ReleaseNotes {
             "현재 설치 버전: v$apkVer"
         }
 
-        content.addView(TextView(activity).apply {
-            text = verText
-            textSize = 12.5f
-            setTextColor(0xFF4A789C.toInt())
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(10))
-        })
+        Dk4Theme.showDialog(
+            activity = activity,
+            title = "📜 업데이트 노트 (패치노트)",
+            subtitle = verText,
+            useMaxHeight = true,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("닫기", Dk4Theme.BtnStyle.GOLD, dismissAfter = true)
+            ),
+            onDismiss = onDismiss
+        ) { body, _, _, _ ->
+            val extraNotes = HotPatchManager.loadHotPatchReleaseNotes(activity)
+            val merged = (extraNotes + HISTORY).distinctBy { it.version }
 
-        val extraNotes = HotPatchManager.loadHotPatchReleaseNotes(activity)
-        val merged = (extraNotes + HISTORY).distinctBy { it.version }
-
-        for (entry in merged) {
-            content.addView(TextView(activity).apply {
-                text = "${entry.version}  (${entry.date}) — ${entry.title}"
-                textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(0xFF1A3650.toInt())
-                setPadding(0, dp(8), 0, dp(4))
-            })
-            val bullets = entry.items.joinToString("\n") { "• $it" }
-            content.addView(TextView(activity).apply {
-                text = bullets
-                textSize = 12.5f
-                setTextColor(0xFF2B2B2B.toInt())
-                setLineSpacing(dp(2).toFloat(), 1.0f)
-                setPadding(dp(4), 0, 0, dp(6))
-            })
+            merged.forEachIndexed { idx, entry ->
+                val card = Dk4Theme.makeCard(
+                    activity,
+                    if (idx == 0) Dk4Theme.BG_CARD_NAVY else Dk4Theme.BG_CARD,
+                    if (idx == 0) Dk4Theme.BORDER_GOLD_BRIGHT else Dk4Theme.BORDER_BRASS_DIM,
+                    12, 9
+                )
+                card.addView(Dk4Theme.makeTitleText(
+                    activity,
+                    "${entry.version} (${entry.date}) — ${entry.title}",
+                    if (idx == 0) Dk4Theme.TEXT_GOLD else Dk4Theme.TEXT_PRIMARY,
+                    13f
+                ))
+                val bullets = entry.items.joinToString("\n") { "• $it" }
+                card.addView(Dk4Theme.makeBodyText(activity, bullets, Dk4Theme.TEXT_SECONDARY, 11.5f).apply {
+                    setPadding(0, dp(5), 0, 0)
+                })
+                body.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(7) })
+            }
         }
-
-        val scroll = ScrollView(activity).apply { addView(content) }
-        AlertDialog.Builder(activity)
-            .setTitle("업데이트 노트 (패치노트)")
-            .setView(scroll)
-            .setPositiveButton("닫기", null)
-            .setOnDismissListener { onDismiss() }
-            .show()
     }
 }

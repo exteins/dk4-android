@@ -1,29 +1,23 @@
 package com.exteins.dk4
 
 import android.app.Activity
-import android.app.AlertDialog
-import android.graphics.Typeface
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
-import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
 import java.text.NumberFormat
 import java.util.Locale
 
 /**
- * Native Android UI modals & HUD formatters for Remaster features:
+ * Native Android UI modals & HUD formatters for Remaster features restyled in Dk4Theme:
  * - Port Quick-Actions (2x3 grid: 선원 모집 / 상업 투자 / 군사 투자 / 여관 휴식 / 선박 수리 / 자동 출항)
  * - World Dashboard (🔥 유행/시세 · 🏙 도시/점유율 검색+출항 · ⚔ 세력 현황)
  * - Auto-Sail Connected City Picker (자동 보급 + 출항 + 자동 이동)
- * - Trade Good Market Price & Top-Selling Cities Overlay formatter (with 🔥 boom tags)
+ * - Trade Good Market Price & Top-Selling Cities Overlay formatter
  * - Scenario Companion Locator, Next Event Guide & 7-Sea Discovery/Treasure Atlas
  */
 object RemasterDialogs {
@@ -84,7 +78,7 @@ object RemasterDialogs {
         }
     }
 
-    /** Port Building Quick-Actions: compact scrollable 2x2 grid so 군사투자/자동출항 are never clipped. */
+    /** Port Building Quick-Actions: 2x3 antique-brass button grid. */
     fun showPortQuickActionsDialog(activity: Activity, onDismiss: () -> Unit) {
         val status = try { JSONObject(NativeBridge.nativeGetGameStatusJson()) } catch (_: Exception) { JSONObject() }
         val scene = status.optString("scene", "")
@@ -96,73 +90,65 @@ object RemasterDialogs {
             return
         }
 
-        val d = activity.resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        fun dp(v: Int) = Dk4Theme.dp(activity, v)
+        var openWorldAfter = false
 
-        var dialog: AlertDialog? = null
-        val box = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-        }
+        Dk4Theme.showDialog(
+            activity = activity,
+            title = "⚓ $portName 항구 편의 기능",
+            subtitle = "건물 인사·메뉴 없이 대상 화면을 바로 엽니다",
+            useMaxHeight = false,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("🌍 세계 현황", Dk4Theme.BtnStyle.PRIMARY, dismissAfter = true) {
+                    openWorldAfter = true
+                    showWorldDashboardDialog(activity, onDismiss)
+                },
+                Dk4Theme.DialogFooterBtn("닫기", Dk4Theme.BtnStyle.GOLD, dismissAfter = true)
+            ),
+            onDismiss = { if (!openWorldAfter) onDismiss() }
+        ) { body, _, _, dismiss ->
 
-        box.addView(TextView(activity).apply {
-            text = "현재 정박: $portName — 건물 인사·메뉴 없이 대상 화면을 바로 엽니다."
-            textSize = 12f
-            setTextColor(0xFF444444.toInt())
-            setPadding(0, 0, 0, dp(8))
-        })
+            fun makeActionTile(title: String, sub: String, actionId: Int, fill: Int, stroke: Int): LinearLayout =
+                Dk4Theme.makeCard(activity, fill, stroke, 10, 10).apply {
+                    gravity = Gravity.CENTER
+                    isClickable = true
+                    isFocusable = true
+                    addView(Dk4Theme.makeTitleText(activity, title, Dk4Theme.TEXT_GOLD, 13f).apply {
+                        gravity = Gravity.CENTER
+                    })
+                    addView(Dk4Theme.makeBodyText(activity, sub, Dk4Theme.TEXT_SECONDARY, 10.5f).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                    setOnClickListener {
+                        dismiss()
+                        NativeBridge.nativePortQuickAction(actionId)
+                    }
+                }
 
-        fun makeActionBtn(title: String, sub: String, actionId: Int): Button = Button(activity).apply {
-            text = "$title\n$sub"
-            isAllCaps = false
-            textSize = 12.5f
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(10), dp(8), dp(10))
-            setOnClickListener {
-                dialog?.dismiss()
-                NativeBridge.nativePortQuickAction(actionId)
-                onDismiss()
+            fun addRow(a: LinearLayout, b: LinearLayout) {
+                val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                row.addView(a, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+                row.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                body.addView(row, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) })
             }
+
+            addRow(
+                makeActionTile("🍺 선원 모집", "주점 바로가기", 0, Dk4Theme.BG_CARD_NAVY, Dk4Theme.BORDER_NAVY),
+                makeActionTile("💰 상업 투자", "교역소 20칸 바로열기", 1, Dk4Theme.BG_CARD_GOLD, Dk4Theme.BORDER_BRASS)
+            )
+            addRow(
+                makeActionTile("⚔️ 군사 투자", "총독부 20칸 바로열기", 2, Dk4Theme.BG_CARD_CRIMSON, Dk4Theme.BORDER_CRIMSON),
+                makeActionTile("🛏 여관 휴식", "계속 숙박 바로열기", 4, Dk4Theme.BG_CARD_PURPLE, Dk4Theme.BORDER_PURPLE)
+            )
+            addRow(
+                makeActionTile("🔧 선박 수리", "조선소 수리 바로열기", 5, Dk4Theme.BG_CARD, Dk4Theme.BORDER_BRASS_DIM),
+                makeActionTile("⛵ 자동 출항", "보급 후 바다로", 3, Dk4Theme.BG_CARD_EMERALD, Dk4Theme.BORDER_EMERALD)
+            )
         }
-
-        fun addGridRow(a: Button, b: Button) {
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            row.addView(a, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(6)
-            })
-            row.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            box.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6) })
-        }
-
-        addGridRow(
-            makeActionBtn("🍺 선원 모집", "주점 바로가기", 0),
-            makeActionBtn("💰 상업 투자", "교역소 20칸 바로열기", 1)
-        )
-        addGridRow(
-            makeActionBtn("⚔️ 군사 투자", "총독부 20칸 바로열기", 2),
-            makeActionBtn("🛏 여관 휴식", "계속 숙박 바로열기", 4)
-        )
-        addGridRow(
-            makeActionBtn("🔧 선박 수리", "조선소 수리 바로열기", 5),
-            makeActionBtn("⛵ 자동 출항", "보급 후 바다로", 3)
-        )
-
-        val scroll = ScrollView(activity).apply { addView(box) }
-        dialog = AlertDialog.Builder(activity)
-            .setTitle("$portName 항구 편의 기능")
-            .setView(scroll)
-            .setNeutralButton("🌍 세계 현황") { _, _ ->
-                showWorldDashboardDialog(activity, onDismiss)
-            }
-            .setNegativeButton("닫기") { _, _ -> onDismiss() }
-            .setOnCancelListener { onDismiss() }
-            .create()
-        dialog.show()
     }
 
     /** Auto-Sail City Picker (connected/discovered cities only -> auto supply + depart + auto-sail). */
@@ -185,70 +171,78 @@ object RemasterDialogs {
             return
         }
 
-        val d = activity.resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        fun dp(v: Int) = Dk4Theme.dp(activity, v)
 
-        var dialog: AlertDialog? = null
-        val content = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-        }
-
-        content.addView(TextView(activity).apply {
-            text = "출발지: ${if (curPortName.isNotEmpty()) curPortName else "현재 항구"} · 연결 도시 ${arr.length()}곳\n" +
-                "목적지를 누르면 자동 보급 → 출항 → 자동 이동을 바로 시작합니다.\n" +
-                "(측량실에 측량사·조타실에 조타수가 배치되어 있어야 자동 이동이 동작합니다)"
-            textSize = 12f
-            setTextColor(0xFF444444.toInt())
-            setPadding(0, 0, 0, dp(8))
-        })
-
-        for (i in 0 until arr.length()) {
-            val c = arr.getJSONObject(i)
-            val cid = c.optInt("id", -1)
-            val name = c.optString("name", "")
-            val region = c.optString("region", "")
-            val dev = c.optInt("dev", 0)
-            val mil = c.optInt("mil", 0)
-            val seaIdx = c.optInt("seaArea", 1).coerceIn(0, Dh4GuideData.SEA_AREA_NAMES.lastIndex)
-            val seaName = Dh4GuideData.SEA_AREA_NAMES[seaIdx]
-
-            val btn = Button(activity).apply {
-                text = "⚓ $name  [$seaName · $region]   발전 $dev / 무장 $mil"
-                isAllCaps = false
-                textSize = 12.5f
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                setOnClickListener {
-                    AlertDialog.Builder(activity)
-                        .setTitle("자동항해 출발")
-                        .setMessage("'$name' ($region)으로 자동 보급 후 출항할까요?")
-                        .setPositiveButton("출항") { _, _ ->
-                            dialog?.dismiss()
-                            NativeBridge.nativeStartAutoSail(cid)
-                            Toast.makeText(activity, "$name(으)로 자동항해 준비 중...", Toast.LENGTH_SHORT).show()
-                        }
-                        .setNegativeButton("취소", null)
-                        .show()
-                }
-            }
-            content.addView(btn, LinearLayout.LayoutParams(
+        Dk4Theme.showDialog(
+            activity = activity,
+            title = "⛵ 자동항해 목적지 선택",
+            subtitle = "출발지: ${if (curPortName.isNotEmpty()) curPortName else "현재 항구"}  ·  연결 도시 ${arr.length()}곳",
+            useMaxHeight = true,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("⛵ 자동 출항(수동)", Dk4Theme.BtnStyle.EMERALD, dismissAfter = true) {
+                    NativeBridge.nativePortQuickAction(3)
+                },
+                Dk4Theme.DialogFooterBtn("닫기", Dk4Theme.BtnStyle.GOLD, dismissAfter = true)
+            ),
+            onDismiss = onDismiss
+        ) { body, _, _, dismiss ->
+            val infoCard = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD_ALT, Dk4Theme.BORDER_BRASS_DIM, 11, 8)
+            infoCard.addView(Dk4Theme.makeBodyText(
+                activity,
+                "목적지를 누르면 자동 보급 → 출항 → 자동 이동을 바로 시작합니다.\n(측량실에 측량사·조타실에 조타수가 배치되어 있어야 자동 이동이 동작합니다)",
+                Dk4Theme.TEXT_SECONDARY, 11f
+            ))
+            body.addView(infoCard, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4) })
-        }
+            ).apply { bottomMargin = dp(7) })
 
-        val scroll = ScrollView(activity).apply { addView(content) }
-        dialog = AlertDialog.Builder(activity)
-            .setTitle("자동항해 목적지 선택")
-            .setView(scroll)
-            .setNeutralButton("자동 출항(수동)") { _, _ ->
-                NativeBridge.nativePortQuickAction(3)
+            for (i in 0 until arr.length()) {
+                val c = arr.getJSONObject(i)
+                val cid = c.optInt("id", -1)
+                val name = c.optString("name", "")
+                val region = c.optString("region", "")
+                val dev = c.optInt("dev", 0)
+                val mil = c.optInt("mil", 0)
+                val seaIdx = c.optInt("seaArea", 1).coerceIn(0, Dh4GuideData.SEA_AREA_NAMES.lastIndex)
+                val seaName = Dh4GuideData.SEA_AREA_NAMES[seaIdx]
+
+                val card = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD_NAVY, Dk4Theme.BORDER_NAVY, 11, 8)
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val col = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(Dk4Theme.makeTitleText(activity, "⚓ $name  [$seaName · $region]", Dk4Theme.TEXT_GOLD, 12.5f))
+                col.addView(Dk4Theme.makeBodyText(activity, "발전 $dev  /  무장 $mil", Dk4Theme.TEXT_SECONDARY, 10.5f).apply {
+                    setPadding(0, dp(2), 0, 0)
+                })
+                row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+                row.addView(Dk4Theme.makeButton(activity, "⛵ 출항", Dk4Theme.BtnStyle.EMERALD, 11f, 11, 6) {
+                    Dk4Theme.showDialog(
+                        activity = activity,
+                        title = "⛵ 자동항해 출발 확인",
+                        subtitle = "$name ($seaName · $region)",
+                        useMaxHeight = false,
+                        footerButtons = listOf(
+                            Dk4Theme.DialogFooterBtn("취소", Dk4Theme.BtnStyle.SECONDARY, dismissAfter = true),
+                            Dk4Theme.DialogFooterBtn("출항", Dk4Theme.BtnStyle.EMERALD, dismissAfter = true) {
+                                dismiss()
+                                NativeBridge.nativeStartAutoSail(cid)
+                                Toast.makeText(activity, "$name(으)로 자동항해 준비 중...", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    ) { cBody, _, _, _ ->
+                        cBody.addView(Dk4Theme.makeBodyText(activity, "'$name' ($region)으로 자동 보급 후 즉시 출항할까요?", Dk4Theme.TEXT_PRIMARY, 12.5f))
+                    }
+                })
+                card.addView(row)
+                body.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(5) })
             }
-            .setNegativeButton("닫기", null)
-            .setOnDismissListener { onDismiss() }
-            .create()
-        dialog.show()
+        }
     }
 
     /** Scenario Companion Locator & Next Event Guide (works accurately for all 7 protagonists). */
@@ -265,8 +259,7 @@ object RemasterDialogs {
         val seaMask = obj.optInt("seaAreaMask", 0)
         val matesArr = obj.optJSONArray("mates")
 
-        val d = activity.resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        fun dp(v: Int) = Dk4Theme.dp(activity, v)
 
         var recruitedCount = 0
         val liveMates = mutableListOf<JSONObject>()
@@ -278,270 +271,224 @@ object RemasterDialogs {
             }
         }
 
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(6))
-        }
-
-        root.addView(TextView(activity).apply {
-            text = "주인공: $protagName  |  현재: $curPort  |  발견 도시: ${discCities}개  |  동료: ${recruitedCount}명"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(0xFF1A3C58.toInt())
-            setPadding(0, 0, 0, dp(8))
-        })
-
         val statusObj = try { JSONObject(NativeBridge.nativeGetGameStatusJson()) } catch (_: Exception) { JSONObject() }
         val playerLat = statusObj.optInt("lat10", 387) / 10.0
         val playerLon = statusObj.optInt("lon10", -91) / 10.0
 
-        val tabBar = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val tabMatesBtn = Button(activity).apply { text = "👥 동료"; isAllCaps = false; textSize = 11.5f }
-        val tabEventsBtn = Button(activity).apply { text = "🗺 이벤트"; isAllCaps = false; textSize = 11.5f }
-        val tabAtlasBtn = Button(activity).apply { text = "🧭 발견물"; isAllCaps = false; textSize = 11.5f }
-        tabBar.addView(tabMatesBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        tabBar.addView(tabEventsBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        tabBar.addView(tabAtlasBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(tabBar)
+        var openWorldAfter = false
 
-        val filterBar = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        val filtUnrecBtn = Button(activity).apply { text = "미영입만"; isAllCaps = false; textSize = 11f }
-        val filtAllBtn = Button(activity).apply { text = "전체 32명"; isAllCaps = false; textSize = 11f }
-        val filtMineBtn = Button(activity).apply { text = "영입완료"; isAllCaps = false; textSize = 11f }
-        filterBar.addView(filtUnrecBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        filterBar.addView(filtAllBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        filterBar.addView(filtMineBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(filterBar)
+        Dk4Theme.showDialog(
+            activity = activity,
+            title = "📖 동료 · 이벤트 · 원작 발견물 가이드",
+            subtitle = "주인공: $protagName  ·  현재: $curPort  ·  발견 도시 ${discCities}개  ·  동료 ${recruitedCount}명",
+            useMaxHeight = true,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("🌍 세계 현황", Dk4Theme.BtnStyle.PRIMARY, dismissAfter = true) {
+                    openWorldAfter = true
+                    showWorldDashboardDialog(activity, onDismiss)
+                },
+                Dk4Theme.DialogFooterBtn("닫기", Dk4Theme.BtnStyle.GOLD, dismissAfter = true)
+            ),
+            onDismiss = { if (!openWorldAfter) onDismiss() }
+        ) { body, outerScroll, _, _ ->
 
-        val atlasFilterRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(3), 0, dp(3))
-        }
-        val atlasFilterScroll = HorizontalScrollView(activity).apply {
-            visibility = View.GONE
-            isHorizontalScrollBarEnabled = false
-            addView(atlasFilterRow)
-        }
-        root.addView(atlasFilterScroll)
+            var activeTab = 0
+            var currentFilter = 0
+            var atlasSeaFilter = -1
 
-        val listBox = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(10))
-        }
-        root.addView(listBox, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        val outerScroll = ScrollView(activity).apply {
-            isScrollbarFadingEnabled = false
-            addView(root)
-        }
-
-        var currentFilter = 0 // 0=미영입만, 1=전체, 2=영입완료
-        var atlasSeaFilter = -1 // -1=전체, 0..6=해역별
-
-        fun renderMates() {
-            filterBar.visibility = View.VISIBLE
-            atlasFilterScroll.visibility = View.GONE
-            listBox.removeAllViews()
-            if (liveMates.isEmpty()) {
-                listBox.addView(TextView(activity).apply {
-                    text = "게임을 시작한 뒤 시나리오에 진입하면 실시간 동료 정보가 표시됩니다."
-                    textSize = 12.5f
-                    setPadding(dp(4), dp(8), dp(4), dp(8))
-                })
-                return
+            val tabBar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            val subStrip = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            val listBox = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(2), 0, dp(8))
             }
-            for (m in liveMates) {
-                val id = m.optInt("id", -1)
-                val name = m.optString("name", "")
-                val force = m.optInt("force", 26)
-                val recruited = (force == playerForceId)
-                val otherForce = (force != playerForceId && force != 26)
-                if (currentFilter == 0 && recruited) continue
-                if (currentFilter == 2 && !recruited) continue
 
-                val g = Dh4GuideData.MATES[id]
-                val statusBadge = when {
-                    recruited -> "✅ 영입완료"
-                    otherForce -> "🔒 타세력/특수"
-                    else -> "📍 영입가능"
-                }
-                val statsArr = m.optJSONArray("stats")
-                val statsTxt = if (statsArr != null && statsArr.length() >= 6) {
-                    "체${statsArr.optInt(0)} 민${statsArr.optInt(1)} 매${statsArr.optInt(2)} 지${statsArr.optInt(3)} 정${statsArr.optInt(4)} 운${statsArr.optInt(5)}"
-                } else ""
+            lateinit var renderCurrent: () -> Unit
 
-                val card = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setBackgroundColor(if (recruited) 0xFFEAF7EE.toInt() else 0xFFF4F6FA.toInt())
-                    setPadding(dp(10), dp(7), dp(10), dp(7))
-                }
-                card.addView(TextView(activity).apply {
-                    text = "$statusBadge  $name  (${g?.role ?: "항해사"})"
-                    textSize = 13f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(if (recruited) 0xFF196634.toInt() else 0xFF1C2E42.toInt())
-                })
-                if (g != null) {
-                    card.addView(TextView(activity).apply {
-                        text = "위치: ${g.location}\n조건: ${g.condition}"
-                        textSize = 11.5f
-                        setTextColor(0xFF333333.toInt())
-                    })
-                }
-                if (statsTxt.isNotEmpty()) {
-                    card.addView(TextView(activity).apply {
-                        text = "능력치: $statsTxt"
-                        textSize = 11f
-                        setTextColor(0xFF607080.toInt())
-                    })
-                }
-                listBox.addView(card, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(5) })
-            }
-        }
-
-        fun renderEvents() {
-            filterBar.visibility = View.GONE
-            atlasFilterScroll.visibility = View.GONE
-            listBox.removeAllViews()
-            val steps = Dh4GuideData.getEventsForProtagonist(protagId)
-            for (st in steps) {
-                val areaVisited = (seaMask and (1 shl st.seaArea)) != 0
-                val areaName = Dh4GuideData.SEA_AREA_NAMES.getOrElse(st.seaArea) { "해역" }
-                val badge = if (areaVisited) "⭐ 진행 가능 ($areaName)" else "🧭 미개척 ($areaName)"
-
-                val card = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setBackgroundColor(if (areaVisited) 0xFFFFF8E6.toInt() else 0xFFF3F5F8.toInt())
-                    setPadding(dp(10), dp(8), dp(10), dp(8))
-                }
-                card.addView(TextView(activity).apply {
-                    text = "$badge — ${st.title}"
-                    textSize = 13f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(if (areaVisited) 0xFF7A4B00.toInt() else 0xFF283848.toInt())
-                })
-                card.addView(TextView(activity).apply {
-                    text = "장소: ${st.location}\n조건: ${st.condition}\n팁: ${st.detail}"
-                    textSize = 11.5f
-                    setTextColor(0xFF333333.toInt())
-                })
-                listBox.addView(card, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(6) })
-            }
-        }
-
-        fun renderAtlas() {
-            filterBar.visibility = View.GONE
-            atlasFilterScroll.visibility = View.VISIBLE
-            listBox.removeAllViews()
-
-            listBox.addView(TextView(activity).apply {
-                text = "현재 함대 좌표: ${DiscoveryAtlas.formatCoord(playerLat, playerLon)} (가까운 순 정렬)"
-                textSize = 11.5f
-                setTextColor(0xFF225577.toInt())
-                setPadding(dp(2), 0, dp(2), dp(6))
-            })
-
-            val hits = DiscoveryAtlas.sortedByDistance(playerLat, playerLon, atlasSeaFilter)
-            for (h in hits) {
-                val e = h.entry
-                val areaName = Dh4GuideData.SEA_AREA_NAMES.getOrElse(e.seaArea) { "해역" }
-                val icon = when (e.kind) {
-                    "보물/장비" -> "💎"
-                    "보급항" -> "⚓"
-                    else -> "🗿"
-                }
-                val bg = when {
-                    h.distDeg <= 7.0 -> 0xFFFFF4DA.toInt()
-                    e.kind == "보물/장비" -> 0xFFF3EFFA.toInt()
-                    else -> 0xFFF4F6FA.toInt()
-                }
-                val coord = DiscoveryAtlas.formatCoordInt(e.lat, e.lon)
-                val distStr = String.format(Locale.US, "%s %.1f°", h.compass, h.distDeg)
-
-                val card = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setBackgroundColor(bg)
-                    setPadding(dp(10), dp(6), dp(10), dp(6))
-                }
-                card.addView(TextView(activity).apply {
-                    text = "$icon ${e.name}  [$areaName · ${e.kind}]"
-                    textSize = 12.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(if (e.kind == "보물/장비") 0xFF4A2478.toInt() else 0xFF1C2E42.toInt())
-                })
-                card.addView(TextView(activity).apply {
-                    text = "좌표: $coord  |  거리: $distStr\n${e.hint}"
-                    textSize = 11.5f
-                    setTextColor(0xFF333333.toInt())
-                })
-                listBox.addView(card, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(4) })
-            }
-        }
-
-        // Build sea-area chips for Discovery Atlas
-        val areaLabels = listOf(-1 to "전체") + Dh4GuideData.SEA_AREA_NAMES.mapIndexed { idx, s -> idx to s }
-        for ((areaId, label) in areaLabels) {
-            val chip = Button(activity).apply {
-                text = label
-                isAllCaps = false
-                textSize = 10.5f
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-                setOnClickListener {
-                    atlasSeaFilter = areaId
-                    renderAtlas()
+            val tabBtns = listOf("👥 동료", "🗺 이벤트", "🧭 원작 발견물").mapIndexed { idx, lbl ->
+                Dk4Theme.makeTabButton(activity, lbl) {
+                    activeTab = idx
+                    renderCurrent()
+                    outerScroll.scrollTo(0, 0)
                 }
             }
-            atlasFilterRow.addView(chip, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
+            tabBtns.forEachIndexed { idx, b ->
+                tabBar.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < tabBtns.lastIndex) rightMargin = dp(4)
+                })
+            }
+            body.addView(tabBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(3) })
-        }
+            ).apply { bottomMargin = dp(5) })
 
-        tabMatesBtn.setOnClickListener { renderMates(); outerScroll.scrollTo(0, 0) }
-        tabEventsBtn.setOnClickListener { renderEvents(); outerScroll.scrollTo(0, 0) }
-        tabAtlasBtn.setOnClickListener { renderAtlas(); outerScroll.scrollTo(0, 0) }
-        filtUnrecBtn.setOnClickListener { currentFilter = 0; renderMates() }
-        filtAllBtn.setOnClickListener { currentFilter = 1; renderMates() }
-        filtMineBtn.setOnClickListener { currentFilter = 2; renderMates() }
+            body.addView(HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(subStrip)
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(5) })
 
-        renderMates()
+            body.addView(listBox, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
 
-        AlertDialog.Builder(activity)
-            .setTitle("동료 · 이벤트 · 발견물 도감")
-            .setView(outerScroll)
-            .setNeutralButton("🌍 세계 현황") { _, _ ->
-                showWorldDashboardDialog(activity, onDismiss)
+            fun addSubChip(label: String, selected: Boolean, onClick: () -> Unit) {
+                val c = Dk4Theme.makeChip(activity, label, selected, onClick)
+                subStrip.addView(c, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(4) })
             }
-            .setPositiveButton("닫기") { _, _ -> onDismiss() }
-            .setOnCancelListener { onDismiss() }
-            .show()
+
+            renderCurrent = {
+                tabBtns.forEachIndexed { idx, b -> Dk4Theme.styleTabButton(activity, b, idx == activeTab) }
+                subStrip.removeAllViews()
+                listBox.removeAllViews()
+
+                when (activeTab) {
+                    0 -> {
+                        listOf(0 to "미영입만", 1 to "전체 32명", 2 to "영입완료").forEach { (f, lbl) ->
+                            addSubChip(lbl, currentFilter == f) { currentFilter = f; renderCurrent() }
+                        }
+                        if (liveMates.isEmpty()) {
+                            val empty = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD_ALT, Dk4Theme.BORDER_BRASS_DIM, 12, 14)
+                            empty.addView(Dk4Theme.makeBodyText(activity, "게임을 시작한 뒤 시나리오에 진입하면 실시간 동료 정보가 표시됩니다.", Dk4Theme.TEXT_MUTED, 12f))
+                            listBox.addView(empty)
+                        } else {
+                            for (m in liveMates) {
+                                val id = m.optInt("id", -1)
+                                val name = m.optString("name", "")
+                                val force = m.optInt("force", 26)
+                                val recruited = (force == playerForceId)
+                                val otherForce = (force != playerForceId && force != 26)
+                                if (currentFilter == 0 && recruited) continue
+                                if (currentFilter == 2 && !recruited) continue
+
+                                val g = Dh4GuideData.MATES[id]
+                                val statusBadge = when {
+                                    recruited -> "✅ 영입완료"
+                                    otherForce -> "🔒 타세력/특수"
+                                    else -> "📍 영입가능"
+                                }
+                                val statsArr = m.optJSONArray("stats")
+                                val statsTxt = if (statsArr != null && statsArr.length() >= 6) {
+                                    "체${statsArr.optInt(0)} · 민${statsArr.optInt(1)} · 매${statsArr.optInt(2)} · 지${statsArr.optInt(3)} · 정${statsArr.optInt(4)} · 운${statsArr.optInt(5)}"
+                                } else ""
+
+                                val (fill, stroke) = when {
+                                    recruited -> Dk4Theme.BG_CARD_EMERALD to Dk4Theme.BORDER_EMERALD
+                                    otherForce -> Dk4Theme.BG_CARD_ALT to Dk4Theme.BORDER_BRASS_DIM
+                                    else -> Dk4Theme.BG_CARD_NAVY to Dk4Theme.BORDER_NAVY
+                                }
+                                val card = Dk4Theme.makeCard(activity, fill, stroke, 11, 8)
+                                val top = LinearLayout(activity).apply {
+                                    orientation = LinearLayout.HORIZONTAL
+                                    gravity = Gravity.CENTER_VERTICAL
+                                }
+                                top.addView(
+                                    Dk4Theme.makeTitleText(activity, "$name  (${g?.role ?: "항해사"})", if (recruited) Dk4Theme.TEXT_EMERALD else Dk4Theme.TEXT_GOLD, 12.5f),
+                                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
+                                )
+                                top.addView(Dk4Theme.makeBadge(activity, statusBadge, 0xFF141820.toInt(), if (recruited) Dk4Theme.TEXT_EMERALD else Dk4Theme.TEXT_SKY, stroke))
+                                card.addView(top)
+                                if (g != null) {
+                                    card.addView(Dk4Theme.makeBodyText(activity, "위치: ${g.location}\n조건: ${g.condition}", Dk4Theme.TEXT_SECONDARY, 11f).apply {
+                                        setPadding(0, dp(3), 0, 0)
+                                    })
+                                }
+                                if (statsTxt.isNotEmpty()) {
+                                    card.addView(Dk4Theme.makeBodyText(activity, "능력치: $statsTxt", Dk4Theme.TEXT_MUTED, 10.5f).apply {
+                                        setPadding(0, dp(2), 0, 0)
+                                    })
+                                }
+                                listBox.addView(card, LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply { bottomMargin = dp(5) })
+                            }
+                        }
+                    }
+
+                    1 -> {
+                        val steps = Dh4GuideData.getEventsForProtagonist(protagId)
+                        for (st in steps) {
+                            val areaVisited = (seaMask and (1 shl st.seaArea)) != 0
+                            val areaName = Dh4GuideData.SEA_AREA_NAMES.getOrElse(st.seaArea) { "해역" }
+                            val badge = if (areaVisited) "⭐ 진행 가능 ($areaName)" else "🧭 미개척 ($areaName)"
+
+                            val card = Dk4Theme.makeCard(
+                                activity,
+                                if (areaVisited) Dk4Theme.BG_CARD_GOLD else Dk4Theme.BG_CARD,
+                                if (areaVisited) Dk4Theme.BORDER_GOLD_BRIGHT else Dk4Theme.BORDER_BRASS_DIM,
+                                11, 8
+                            )
+                            card.addView(Dk4Theme.makeTitleText(activity, "$badge — ${st.title}", if (areaVisited) Dk4Theme.TEXT_GOLD else Dk4Theme.TEXT_PRIMARY, 12.5f))
+                            card.addView(Dk4Theme.makeBodyText(activity, "장소: ${st.location}\n조건: ${st.condition}\n팁: ${st.detail}", Dk4Theme.TEXT_SECONDARY, 11f).apply {
+                                setPadding(0, dp(3), 0, 0)
+                            })
+                            listBox.addView(card, LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { bottomMargin = dp(6) })
+                        }
+                    }
+
+                    else -> {
+                        val areaLabels = listOf(-1 to "전체") + Dh4GuideData.SEA_AREA_NAMES.mapIndexed { idx, s -> idx to s }
+                        for ((areaId, label) in areaLabels) {
+                            addSubChip(label, atlasSeaFilter == areaId) { atlasSeaFilter = areaId; renderCurrent() }
+                        }
+
+                        listBox.addView(Dk4Theme.makeBodyText(
+                            activity,
+                            "현재 함대 좌표: ${DiscoveryAtlas.formatCoord(playerLat, playerLon)} (가까운 순 정렬)",
+                            Dk4Theme.TEXT_SKY, 11f
+                        ).apply { setPadding(dp(2), 0, dp(2), dp(6)) })
+
+                        val hits = DiscoveryAtlas.sortedByDistance(playerLat, playerLon, atlasSeaFilter)
+                        for (h in hits) {
+                            val e = h.entry
+                            val areaName = Dh4GuideData.SEA_AREA_NAMES.getOrElse(e.seaArea) { "해역" }
+                            val icon = when (e.kind) {
+                                "보물/장비" -> "💎"
+                                "보급항" -> "⚓"
+                                else -> "🗿"
+                            }
+                            val (fill, stroke) = when {
+                                h.distDeg <= 7.0 -> Dk4Theme.BG_CARD_GOLD to Dk4Theme.BORDER_GOLD_BRIGHT
+                                e.kind == "보물/장비" -> Dk4Theme.BG_CARD_PURPLE to Dk4Theme.BORDER_PURPLE
+                                else -> Dk4Theme.BG_CARD to Dk4Theme.BORDER_BRASS_DIM
+                            }
+                            val coord = DiscoveryAtlas.formatCoordInt(e.lat, e.lon)
+                            val distStr = String.format(Locale.US, "%s %.1f°", h.compass, h.distDeg)
+
+                            val card = Dk4Theme.makeCard(activity, fill, stroke, 11, 8)
+                            card.addView(Dk4Theme.makeTitleText(
+                                activity,
+                                "$icon ${e.name}  [$areaName · ${e.kind}]",
+                                if (e.kind == "보물/장비") Dk4Theme.TEXT_LAVENDER else Dk4Theme.TEXT_GOLD,
+                                12.5f
+                            ))
+                            card.addView(Dk4Theme.makeBodyText(activity, "좌표: $coord  ·  거리: $distStr\n${e.hint}", Dk4Theme.TEXT_SECONDARY, 11f).apply {
+                                setPadding(0, dp(2), 0, 0)
+                            })
+                            listBox.addView(card, LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { bottomMargin = dp(5) })
+                        }
+                    }
+                }
+            }
+
+            renderCurrent()
+        }
     }
 
-    /**
-     * World City · Boom · Force · Market Share Searchable Dashboard (v0.9.0).
-     * Tab 1: 🔥 유행/시세 — Active booming cities & hot categories across the 7 seas.
-     * Tab 2: 🏙 도시/점유율 — Searchable city directory with My Cities / Free Share filters & 1-tap Auto-Sail.
-     * Tab 3: ⚔ 세력 현황 — Live ranking of all active forces by shares, cities, and gold.
-     */
+    /** World City · Boom · Force · Market Share Searchable Dashboard restyled in Dk4Theme. */
     fun showWorldDashboardDialog(activity: Activity, onDismiss: () -> Unit) {
         val raw = NativeBridge.nativeGetWorldDashboardJson()
         val obj = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
@@ -571,290 +518,242 @@ object RemasterDialogs {
         val myCitiesCount = allCities.count { it.optInt("pShare", 0) > 0 }
         val discCount = allCities.count { it.optBoolean("disc", false) }
 
-        val d = activity.resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        fun dp(v: Int) = Dk4Theme.dp(activity, v)
         val numFmt = NumberFormat.getNumberInstance(Locale.US)
 
-        var dialog: AlertDialog? = null
+        Dk4Theme.showDialog(
+            activity = activity,
+            title = "🌍 세계 현황 — 유행 · 도시 · 세력",
+            subtitle = "$playerForceName  ·  유행 ${boomCount}곳  ·  내 도시 ${myCitiesCount}곳  ·  발견 ${discCount}/${allCities.size}",
+            useMaxHeight = true,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("닫기", Dk4Theme.BtnStyle.GOLD, dismissAfter = true)
+            ),
+            onDismiss = onDismiss
+        ) { body, outerScroll, _, dismiss ->
 
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(6))
-        }
+            var activeTab = 0
+            var cityFilter = 0
+            var searchQuery = ""
 
-        root.addView(TextView(activity).apply {
-            text = "$playerForceName  |  유행 ${boomCount}곳  |  내 도시 ${myCitiesCount}곳  |  발견 ${discCount}/${allCities.size}"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(0xFF1A3C58.toInt())
-            setPadding(0, 0, 0, dp(6))
-        })
+            val tabBar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            val cityControls = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                setPadding(0, dp(4), 0, dp(5))
+            }
+            val searchBox = Dk4Theme.makeSearchInput(activity, "도시명 · 지역 · 유행품 검색...")
+            cityControls.addView(searchBox, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(5) })
 
-        val tabBar = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val tabBoomBtn = Button(activity).apply { text = "🔥 유행/시세"; isAllCaps = false; textSize = 11.5f }
-        val tabCityBtn = Button(activity).apply { text = "🏙 도시/점유율"; isAllCaps = false; textSize = 11.5f }
-        val tabForceBtn = Button(activity).apply { text = "⚔ 세력 현황"; isAllCaps = false; textSize = 11.5f }
-        tabBar.addView(tabBoomBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        tabBar.addView(tabCityBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        tabBar.addView(tabForceBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(tabBar)
+            val filterStrip = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            cityControls.addView(HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(filterStrip)
+            })
 
-        // Search & Filter controls (shown on City tab)
-        val cityControls = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        val searchBox = EditText(activity).apply {
-            hint = "도시명 · 지역 · 유행품 검색..."
-            textSize = 12.5f
-            isSingleLine = true
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        cityControls.addView(searchBox, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        val filterRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val fAllBtn = Button(activity).apply { text = "전체"; isAllCaps = false; textSize = 10.5f }
-        val fMineBtn = Button(activity).apply { text = "내 도시"; isAllCaps = false; textSize = 10.5f }
-        val fFreeBtn = Button(activity).apply { text = "미계약(빈)"; isAllCaps = false; textSize = 10.5f }
-        val fDiscBtn = Button(activity).apply { text = "발견만"; isAllCaps = false; textSize = 10.5f }
-        filterRow.addView(fAllBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(2) })
-        filterRow.addView(fMineBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(2) })
-        filterRow.addView(fFreeBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(2) })
-        filterRow.addView(fDiscBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        cityControls.addView(filterRow)
-        root.addView(cityControls)
-
-        val listBox = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(10))
-        }
-        root.addView(listBox, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        val outerScroll = ScrollView(activity).apply {
-            isScrollbarFadingEnabled = false
-            addView(root)
-        }
-
-        var cityFilter = 0 // 0=전체, 1=내 도시, 2=미계약, 3=발견만
-        var searchQuery = ""
-
-        fun addCityCard(c: JSONObject, highlightBoom: Boolean) {
-            val cid = c.optInt("id", -1)
-            val name = c.optString("name", "")
-            val region = c.optString("region", "")
-            val areaIdx = c.optInt("area", 1).coerceIn(0, Dh4GuideData.SEA_AREA_NAMES.lastIndex)
-            val areaName = Dh4GuideData.SEA_AREA_NAMES[areaIdx]
-            val disc = c.optBoolean("disc", false)
-            val dev = c.optInt("dev", 0)
-            val mil = c.optInt("mil", 0)
-            val pShare = c.optInt("pShare", 0)
-            val freeShare = c.optInt("freeShare", 0)
-            val topForce = c.optString("topForce", "")
-            val topShare = c.optInt("topShare", 0)
-            val boom = c.optString("boom", "")
-            val hotCat = c.optString("hotCat", "")
-            val hotTrend = c.optInt("hotTrend", 100)
-
-            val bgColor = when {
-                boom.isNotEmpty() -> 0xFFFFF2DC.toInt()
-                pShare > 0 -> 0xFFEAF7EE.toInt()
-                else -> 0xFFF4F6FA.toInt()
+            val listBox = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(2), 0, dp(8))
             }
 
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setBackgroundColor(bgColor)
-                setPadding(dp(9), dp(6), dp(8), dp(6))
+            lateinit var renderTab: () -> Unit
+
+            val tabBtns = listOf("🔥 유행/시세", "🏙 도시/점유율", "⚔ 세력 현황").mapIndexed { idx, lbl ->
+                Dk4Theme.makeTabButton(activity, lbl) {
+                    activeTab = idx
+                    renderTab()
+                    outerScroll.scrollTo(0, 0)
+                }
             }
-
-            val infoCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-            val discTag = if (disc) "★" else "·"
-            val boomTag = if (boom.isNotEmpty()) "  🔥 $boom" else if (highlightBoom && hotCat.isNotEmpty()) "  📈 $hotCat ${hotTrend}%" else ""
-            infoCol.addView(TextView(activity).apply {
-                text = "$discTag $name [$areaName·$region]$boomTag"
-                textSize = 12.5f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(if (boom.isNotEmpty()) 0xFF9A3400.toInt() else 0xFF1C2E42.toInt())
-            })
-            val topDesc = if (topForce.isNotEmpty()) "1위 $topForce(${topShare}%)" else "무소속"
-            val shareDesc = "내 점유 ${pShare}% · 빈 ${freeShare}% · $topDesc"
-            val statDesc = "발전 $dev / 무장 $mil" + if (hotCat.isNotEmpty() && !highlightBoom) " · 📈$hotCat ${hotTrend}%" else ""
-            infoCol.addView(TextView(activity).apply {
-                text = "$shareDesc\n$statDesc"
-                textSize = 11f
-                setTextColor(0xFF404A56.toInt())
-            })
-            row.addView(infoCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-            if (inPort && disc && cid != curPortId) {
-                row.addView(Button(activity).apply {
-                    text = "출항"
-                    isAllCaps = false
-                    textSize = 11f
-                    setPadding(dp(8), dp(4), dp(8), dp(4))
-                    setOnClickListener {
-                        dialog?.dismiss()
-                        NativeBridge.nativeStartAutoSail(cid)
-                        Toast.makeText(activity, "$name(으)로 자동항해 출발!", Toast.LENGTH_SHORT).show()
-                        onDismiss()
-                    }
+            tabBtns.forEachIndexed { idx, b ->
+                tabBar.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < tabBtns.lastIndex) rightMargin = dp(4)
                 })
             }
-
-            listBox.addView(row, LinearLayout.LayoutParams(
+            body.addView(tabBar, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(4) })
-        }
+            body.addView(cityControls)
+            body.addView(listBox, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
 
-        fun renderBooms() {
-            cityControls.visibility = View.GONE
-            listBox.removeAllViews()
-            val booming = allCities.filter { it.optString("boom", "").isNotEmpty() }
-            val hotTrendCities = allCities
-                .filter { it.optString("boom", "").isEmpty() && it.optInt("hotTrend", 100) >= 115 }
-                .sortedByDescending { it.optInt("hotTrend", 100) }
-                .take(25)
+            fun addCityCard(c: JSONObject, highlightBoom: Boolean) {
+                val cid = c.optInt("id", -1)
+                val name = c.optString("name", "")
+                val region = c.optString("region", "")
+                val areaIdx = c.optInt("area", 1).coerceIn(0, Dh4GuideData.SEA_AREA_NAMES.lastIndex)
+                val areaName = Dh4GuideData.SEA_AREA_NAMES[areaIdx]
+                val disc = c.optBoolean("disc", false)
+                val dev = c.optInt("dev", 0)
+                val mil = c.optInt("mil", 0)
+                val pShare = c.optInt("pShare", 0)
+                val freeShare = c.optInt("freeShare", 0)
+                val topForce = c.optString("topForce", "")
+                val topShare = c.optInt("topShare", 0)
+                val boom = c.optString("boom", "")
+                val hotCat = c.optString("hotCat", "")
+                val hotTrend = c.optInt("hotTrend", 100)
 
-            if (booming.isEmpty()) {
-                listBox.addView(TextView(activity).apply {
-                    text = "현재 전세계에 유행(🔥) 발생 도시가 없습니다.\n아래는 시세가 높은(115%+) 주목 도시입니다."
-                    textSize = 12f
-                    setTextColor(0xFF555555.toInt())
-                    setPadding(dp(4), dp(4), dp(4), dp(8))
-                })
-            } else {
-                listBox.addView(TextView(activity).apply {
-                    text = "🔥 현재 유행 중인 도시 (${booming.size}곳) — 매각가 약 1.5배!"
-                    textSize = 12f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(0xFF9A3400.toInt())
-                    setPadding(dp(2), 0, dp(2), dp(5))
-                })
-                for (c in booming) addCityCard(c, highlightBoom = true)
-            }
-
-            if (hotTrendCities.isNotEmpty()) {
-                listBox.addView(TextView(activity).apply {
-                    text = "📈 고시세 주목 도시 (카테고리 시세 115%+)"
-                    textSize = 12f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(0xFF1A4C6E.toInt())
-                    setPadding(dp(2), dp(8), dp(2), dp(5))
-                })
-                for (c in hotTrendCities) addCityCard(c, highlightBoom = true)
-            }
-        }
-
-        fun renderCities() {
-            cityControls.visibility = View.VISIBLE
-            listBox.removeAllViews()
-            val q = searchQuery.trim().lowercase()
-            val filtered = allCities.filter { c ->
-                val passFilter = when (cityFilter) {
-                    1 -> c.optInt("pShare", 0) > 0
-                    2 -> c.optInt("freeShare", 0) > 0
-                    3 -> c.optBoolean("disc", false)
-                    else -> true
+                val (fill, stroke) = when {
+                    boom.isNotEmpty() -> Dk4Theme.BG_CARD_GOLD to Dk4Theme.BORDER_GOLD_BRIGHT
+                    pShare > 0 -> Dk4Theme.BG_CARD_EMERALD to Dk4Theme.BORDER_EMERALD
+                    else -> Dk4Theme.BG_CARD to Dk4Theme.BORDER_BRASS_DIM
                 }
-                if (!passFilter) return@filter false
-                if (q.isEmpty()) return@filter true
-                val areaName = Dh4GuideData.SEA_AREA_NAMES.getOrElse(c.optInt("area", 0)) { "" }
-                c.optString("name", "").lowercase().contains(q) ||
-                    c.optString("region", "").lowercase().contains(q) ||
-                    c.optString("boom", "").lowercase().contains(q) ||
-                    c.optString("topForce", "").lowercase().contains(q) ||
-                    areaName.lowercase().contains(q)
-            }.sortedWith(
-                compareByDescending<JSONObject> { it.optBoolean("disc", false) }
-                    .thenByDescending { it.optInt("pShare", 0) }
-                    .thenByDescending { it.optInt("freeShare", 0) }
-            )
 
-            if (filtered.isEmpty()) {
-                listBox.addView(TextView(activity).apply {
-                    text = "조건에 맞는 도시가 없습니다."
-                    textSize = 12.5f
-                    setPadding(dp(6), dp(12), dp(6), dp(12))
-                })
-                return
-            }
-            for (c in filtered) addCityCard(c, highlightBoom = false)
-        }
-
-        fun renderForces() {
-            cityControls.visibility = View.GONE
-            listBox.removeAllViews()
-            for ((idx, f) in allForces.withIndex()) {
-                val fname = f.optString("name", "")
-                val gold = f.optLong("gold", 0L)
-                val cities = f.optInt("cities", 0)
-                val shares = f.optInt("shares", 0)
-                val isPlayer = f.optBoolean("isPlayer", false)
-
-                val card = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setBackgroundColor(if (isPlayer) 0xFFE6F3FF.toInt() else 0xFFF4F6FA.toInt())
-                    setPadding(dp(10), dp(7), dp(10), dp(7))
+                val card = Dk4Theme.makeCard(activity, fill, stroke, 10, 8)
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                 }
-                card.addView(TextView(activity).apply {
-                    val crown = if (isPlayer) "👑 " else ""
-                    text = "${idx + 1}위  $crown$fname"
-                    textSize = 13f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(if (isPlayer) 0xFF0E4A8A.toInt() else 0xFF1C2E42.toInt())
+                val infoCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                val discTag = if (disc) "★" else "·"
+                val boomTag = if (boom.isNotEmpty()) "  🔥 $boom" else if (highlightBoom && hotCat.isNotEmpty()) "  📈 $hotCat ${hotTrend}%" else ""
+                infoCol.addView(Dk4Theme.makeTitleText(
+                    activity,
+                    "$discTag $name [$areaName·$region]$boomTag",
+                    if (boom.isNotEmpty()) Dk4Theme.TEXT_GOLD else Dk4Theme.TEXT_PRIMARY,
+                    12.5f
+                ))
+                val topDesc = if (topForce.isNotEmpty()) "1위 $topForce(${topShare}%)" else "무소속"
+                val shareDesc = "내 점유 ${pShare}% · 빈 ${freeShare}% · $topDesc"
+                val statDesc = "발전 $dev / 무장 $mil" + if (hotCat.isNotEmpty() && !highlightBoom) " · 📈$hotCat ${hotTrend}%" else ""
+                infoCol.addView(Dk4Theme.makeBodyText(activity, "$shareDesc\n$statDesc", Dk4Theme.TEXT_SECONDARY, 10.5f).apply {
+                    setPadding(0, dp(2), 0, 0)
                 })
-                card.addView(TextView(activity).apply {
-                    text = "보유 도시: ${cities}개  |  총 점유율 합계: ${shares}%  |  자금: ${numFmt.format(gold)}G"
-                    textSize = 11.5f
-                    setTextColor(0xFF3A4654.toInt())
-                })
+                row.addView(infoCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+
+                if (inPort && disc && cid != curPortId) {
+                    row.addView(Dk4Theme.makeButton(activity, "⛵ 출항", Dk4Theme.BtnStyle.EMERALD, 11f, 10, 6) {
+                        dismiss()
+                        NativeBridge.nativeStartAutoSail(cid)
+                        Toast.makeText(activity, "$name(으)로 자동항해 출발!", Toast.LENGTH_SHORT).show()
+                    })
+                }
+                card.addView(row)
                 listBox.addView(card, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(4) })
+                ).apply { bottomMargin = dp(5) })
             }
+
+            renderTab = {
+                tabBtns.forEachIndexed { idx, b -> Dk4Theme.styleTabButton(activity, b, idx == activeTab) }
+                cityControls.visibility = if (activeTab == 1) View.VISIBLE else View.GONE
+                listBox.removeAllViews()
+
+                when (activeTab) {
+                    0 -> {
+                        val booming = allCities.filter { it.optString("boom", "").isNotEmpty() }
+                        val hotTrendCities = allCities
+                            .filter { it.optString("boom", "").isEmpty() && it.optInt("hotTrend", 100) >= 115 }
+                            .sortedByDescending { it.optInt("hotTrend", 100) }
+                            .take(25)
+
+                        if (booming.isEmpty()) {
+                            val note = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD_ALT, Dk4Theme.BORDER_BRASS_DIM, 11, 9)
+                            note.addView(Dk4Theme.makeBodyText(activity, "현재 전세계에 유행(🔥) 발생 도시가 없습니다.\n아래는 시세가 높은(115%+) 주목 도시입니다.", Dk4Theme.TEXT_MUTED, 11.5f))
+                            listBox.addView(note, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
+                        } else {
+                            listBox.addView(Dk4Theme.makeSectionHeader(activity, "🔥 현재 유행 중인 도시 (${booming.size}곳) — 매각가 약 1.5배!", 2))
+                            for (c in booming) addCityCard(c, highlightBoom = true)
+                        }
+
+                        if (hotTrendCities.isNotEmpty()) {
+                            listBox.addView(Dk4Theme.makeSectionHeader(activity, "📈 고시세 주목 도시 (카테고리 시세 115%+)", 6))
+                            for (c in hotTrendCities) addCityCard(c, highlightBoom = true)
+                        }
+                    }
+
+                    1 -> {
+                        filterStrip.removeAllViews()
+                        listOf(0 to "전체", 1 to "내 도시", 2 to "미계약(빈)", 3 to "발견만").forEach { (f, lbl) ->
+                            val chip = Dk4Theme.makeChip(activity, lbl, cityFilter == f) { cityFilter = f; renderTab() }
+                            filterStrip.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(4) })
+                        }
+
+                        val q = searchQuery.trim().lowercase()
+                        val filtered = allCities.filter { c ->
+                            val passFilter = when (cityFilter) {
+                                1 -> c.optInt("pShare", 0) > 0
+                                2 -> c.optInt("freeShare", 0) > 0
+                                3 -> c.optBoolean("disc", false)
+                                else -> true
+                            }
+                            if (!passFilter) return@filter false
+                            if (q.isEmpty()) return@filter true
+                            val areaName = Dh4GuideData.SEA_AREA_NAMES.getOrElse(c.optInt("area", 0)) { "" }
+                            c.optString("name", "").lowercase().contains(q) ||
+                                c.optString("region", "").lowercase().contains(q) ||
+                                c.optString("boom", "").lowercase().contains(q) ||
+                                c.optString("topForce", "").lowercase().contains(q) ||
+                                areaName.lowercase().contains(q)
+                        }.sortedWith(
+                            compareByDescending<JSONObject> { it.optBoolean("disc", false) }
+                                .thenByDescending { it.optInt("pShare", 0) }
+                                .thenByDescending { it.optInt("freeShare", 0) }
+                        )
+
+                        if (filtered.isEmpty()) {
+                            val empty = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD_ALT, Dk4Theme.BORDER_BRASS_DIM, 12, 14)
+                            empty.addView(Dk4Theme.makeBodyText(activity, "조건에 맞는 도시가 없습니다.", Dk4Theme.TEXT_MUTED, 12f))
+                            listBox.addView(empty)
+                        } else {
+                            for (c in filtered) addCityCard(c, highlightBoom = false)
+                        }
+                    }
+
+                    else -> {
+                        for ((idx, f) in allForces.withIndex()) {
+                            val fname = f.optString("name", "")
+                            val gold = f.optLong("gold", 0L)
+                            val cities = f.optInt("cities", 0)
+                            val shares = f.optInt("shares", 0)
+                            val isPlayer = f.optBoolean("isPlayer", false)
+
+                            val card = Dk4Theme.makeCard(
+                                activity,
+                                if (isPlayer) Dk4Theme.BG_CARD_NAVY else Dk4Theme.BG_CARD,
+                                if (isPlayer) Dk4Theme.BORDER_GOLD_BRIGHT else Dk4Theme.BORDER_BRASS_DIM,
+                                11, 8
+                            )
+                            val crown = if (isPlayer) "👑 " else ""
+                            card.addView(Dk4Theme.makeTitleText(
+                                activity,
+                                "${idx + 1}위   $crown$fname",
+                                if (isPlayer) Dk4Theme.TEXT_GOLD else Dk4Theme.TEXT_PRIMARY,
+                                13f
+                            ))
+                            card.addView(Dk4Theme.makeBodyText(
+                                activity,
+                                "보유 도시: ${cities}개  ·  총 점유율 합계: ${shares}%  ·  자금: ${numFmt.format(gold)}G",
+                                Dk4Theme.TEXT_SECONDARY,
+                                11f
+                            ).apply { setPadding(0, dp(2), 0, 0) })
+                            listBox.addView(card, LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { bottomMargin = dp(5) })
+                        }
+                    }
+                }
+            }
+
+            searchBox.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    searchQuery = s?.toString() ?: ""
+                    if (activeTab == 1) renderTab()
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+
+            renderTab()
         }
-
-        searchBox.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                searchQuery = s?.toString() ?: ""
-                renderCities()
-            }
-            override fun afterTextChanged(s: Editable?) {}
-        })
-
-        tabBoomBtn.setOnClickListener { renderBooms(); outerScroll.scrollTo(0, 0) }
-        tabCityBtn.setOnClickListener { renderCities(); outerScroll.scrollTo(0, 0) }
-        tabForceBtn.setOnClickListener { renderForces(); outerScroll.scrollTo(0, 0) }
-        fAllBtn.setOnClickListener { cityFilter = 0; renderCities() }
-        fMineBtn.setOnClickListener { cityFilter = 1; renderCities() }
-        fFreeBtn.setOnClickListener { cityFilter = 2; renderCities() }
-        fDiscBtn.setOnClickListener { cityFilter = 3; renderCities() }
-
-        renderBooms()
-
-        dialog = AlertDialog.Builder(activity)
-            .setTitle("🌍 세계 현황 (유행 · 도시 · 세력)")
-            .setView(outerScroll)
-            .setPositiveButton("닫기") { _, _ -> onDismiss() }
-            .setOnCancelListener { onDismiss() }
-            .create()
-        dialog.show()
     }
 }

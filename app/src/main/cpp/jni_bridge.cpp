@@ -286,6 +286,7 @@ void tickPendingHoldSteps() {
 bool g_phase4_canal_enabled = false;
 int g_phase4_difficulty_mode = 0;
 std::string g_phase4_mod_override_dir;
+int g_ingame_menu_flags = 0;
 
 } // namespace
 
@@ -301,6 +302,7 @@ Java_com_exteins_dk4_NativeBridge_nativeLoadGame(JNIEnv* env, jobject, jstring j
     g_runner->setCanalEnabled(g_phase4_canal_enabled);
     g_runner->setDifficultyMode(g_phase4_difficulty_mode);
     g_runner->setModOverrideDir(g_phase4_mod_override_dir);
+    g_runner->setIngameMenuFlags(g_ingame_menu_flags);
     bool ok = g_runner->loadGame(dir ? dir : "");
     if (!ok) {
         LOGE("loadGame failed: %s", g_runner->lastError().c_str());
@@ -699,6 +701,22 @@ Java_com_exteins_dk4_NativeBridge_nativeApplySandboxAction(JNIEnv*, jobject, jin
     std::lock_guard<std::mutex> lk(g_mutex);
     if (!g_runner) return JNI_FALSE;
     return g_runner->applySandboxAction(static_cast<int>(action), static_cast<int>(param)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeSetIngameMenuFlags(JNIEnv*, jobject, jint mask) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_ingame_menu_flags = static_cast<int>(mask);
+    if (g_runner) {
+        g_runner->setIngameMenuFlags(g_ingame_menu_flags);
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeConsumeIngameMenuAction(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return 0;
+    return static_cast<jint>(g_runner->consumeIngameMenuAction());
 }
 
 } // extern "C"

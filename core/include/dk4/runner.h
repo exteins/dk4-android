@@ -87,6 +87,10 @@ public:
     bool recruitAllStarMate(int char_id);
     bool applySandboxAction(int action, int param);
 
+    // v2.1.0 In-Game Menu Integration (bit0=Discovery, bit1=Strategy, bit2=Chronicle in F3; bit3=Settings in F5)
+    void setIngameMenuFlags(int mask) { ingame_menu_flags_ = mask; }
+    int consumeIngameMenuAction();
+
     StepStats stats() const;
     const std::string& lastError() const { return last_error_; }
     const std::string& faultMessage() const { return cpu_.fault_msg; }
@@ -128,6 +132,14 @@ private:
     // Phase 4 Difficulty / AI Balance modifier state (0=Classic, 1=Balance, 2=Hardcore)
     int difficulty_mode_ = 0;
     uint64_t last_difficulty_tick_frame_ = 0;
+
+    // v2.1.0 Native In-Game F3/F5 Menu Injection state
+    int ingame_menu_flags_ = 0;
+    uint32_t ingame_menu_buf_va_ = 0;
+    bool info_menu_hook_active_ = false;
+    bool sys_menu_hook_active_ = false;
+    int info_injected_actions_[16] = {};
+    int pending_ingame_menu_action_ = 0;
 
     // Live Ocean Status & Sail Widget observer state
     int live_food_ = -1;

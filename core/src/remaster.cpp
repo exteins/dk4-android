@@ -840,6 +840,152 @@ void Dk4Runner::installRemasterHooks() {
             return false;
         });
     }
+
+    // 11) v2.1.0 Native In-Game F3 (정보) & F5 (기능) Menu Integration Hooks (Remaster Mode ONLY)
+    //     Allocates 512 bytes in static guest RAM; re-populates CP949 labels on every menu open so
+    //     legacy save-states (.dk4s) always render clean Korean labels!
+    uint8_t zero_buf[512] = {};
+    ingame_menu_buf_va_ = mem_.allocStaticBytes(zero_buf, sizeof(zero_buf), 16);
+
+    auto writeMenuLabels = [this](uint32_t& va_disc, uint32_t& va_strat, uint32_t& va_chron, uint32_t& va_set) {
+        // CP949 bytes verified directly against Korean DH4PK font renderer
+        static const uint8_t kLblDisc[]  = {0xB4, 0xEB, 0xB9, 0xDF, 0xB0, 0xDF, 0xB9, 0xB0, 0x20, 0xB5, 0xB5, 0xB0, 0xA8, 0x00}; // 대발견물 도감
+        static const uint8_t kLblStrat[] = {0xC0, 0xFC, 0xB7, 0xAB, 0x20, 0xBA, 0xBB, 0xBA, 0xCE, 0x00};                         // 전략 본부
+        static const uint8_t kLblChron[] = {0xC7, 0xD7, 0xC7, 0xD8, 0x20, 0xC0, 0xCF, 0xC1, 0xF6, 0x00};                         // 항해 일지
+        static const uint8_t kLblSet[]   = {0xB8, 0xAE, 0xB8, 0xB6, 0xBD, 0xBA, 0xC5, 0xCD, 0x20, 0xBC, 0xB3, 0xC1, 0xA4, 0x00}; // 리마스터 설정
+        va_disc  = ingame_menu_buf_va_ + 0x100u;
+        va_strat = ingame_menu_buf_va_ + 0x120u;
+        va_chron = ingame_menu_buf_va_ + 0x140u;
+        va_set   = ingame_menu_buf_va_ + 0x160u;
+        mem_.writeBytes(va_disc,  kLblDisc,  sizeof(kLblDisc));
+        mem_.writeBytes(va_strat, kLblStrat, sizeof(kLblStrat));
+        mem_.writeBytes(va_chron, kLblChron, sizeof(kLblChron));
+        mem_.writeBytes(va_set,   kLblSet,   sizeof(kLblSet));
+    };
+
+    constexpr uint32_t kHookInfoMenuCall = 0x00463540u;
+    constexpr uint32_t kHookInfoMenuRet  = 0x00463545u;
+    static const uint8_t kSigInfoCall[]  = {0xE8, 0x80, 0x2E, 0xFA, 0xFF, 0x8B, 0xF8, 0x83};
+    static const uint8_t kSigInfoRet[]   = {0x8B, 0xF8, 0x83, 0xC4, 0x08, 0x83, 0xFF, 0x06};
+    if (ingame_menu_buf_va_ &&
+        matchSig(mem_, kHookInfoMenuCall, kSigInfoCall, sizeof(kSigInfoCall)) &&
+        matchSig(mem_, kHookInfoMenuRet, kSigInfoRet, sizeof(kSigInfoRet))) {
+        cpu_.addEipHook(kHookInfoMenuCall, [this, writeMenuLabels](X86Cpu& c) -> bool {
+            info_menu_hook_active_ = false;
+            int mask = ingame_menu_flags_ & 0x07;
+            if (mask == 0) return false;
+            uint32_t orig_ptr = mem_.read32(c.regs[ESP]);
+            uint32_t orig_cnt = mem_.read32(c.regs[ESP] + 4u);
+            if (!orig_ptr || orig_cnt != 8u || !mem_.isValidRange(orig_ptr, 8u * 16u)) return false;
+
+            uint32_t va_disc = 0, va_strat = 0, va_chron = 0, va_set = 0;
+            writeMenuLabels(va_disc, va_strat, va_chron, va_set);
+            std::memset(info_injected_actions_, 0, sizeof(info_injected_actions_));
+
+            // Copy original 7 entries (0..6: 항해사 ~ 의뢰 정보)
+            uint8_t entry_buf[16];
+            for (uint32_t i = 0; i < 7u; ++i) {
+                mem_.readBytes(orig_ptr + i * 16u, entry_buf, 16u);
+                mem_.writeBytes(ingame_menu_buf_va_ + i * 16u, entry_buf, 16u);
+            }
+            uint32_t out_idx = 7u;
+            auto appendItem = [&](uint32_t label_va, int action_id) {
+                if (out_idx >= 15u) return;
+                uint32_t dst = ingame_menu_buf_va_ + out_idx * 16u;
+                mem_.write32(dst + 0u, label_va);
+                mem_.write32(dst + 4u, 1u); // enabled
+                mem_.write32(dst + 8u, 1u); // visible
+                mem_.write32(dst + 12u, 0u); // isCancel = 0
+                info_injected_actions_[out_idx] = action_id;
+                out_idx++;
+            };
+            if (mask & 1) appendItem(va_disc, 1);  // 대발견물 도감
+            if (mask & 2) appendItem(va_strat, 2); // 전략 본부
+            if (mask & 4) appendItem(va_chron, 3); // 항해 일지
+
+            // Copy original cancel item (entry 7: 뒤로) to the bottom
+            mem_.readBytes(orig_ptr + 7u * 16u, entry_buf, 16u);
+            mem_.writeBytes(ingame_menu_buf_va_ + out_idx * 16u, entry_buf, 16u);
+            out_idx++;
+
+            mem_.write32(c.regs[ESP], ingame_menu_buf_va_);
+            mem_.write32(c.regs[ESP] + 4u, out_idx);
+            info_menu_hook_active_ = true;
+            return false;
+        });
+
+        cpu_.addEipHook(kHookInfoMenuRet, [this](X86Cpu& c) -> bool {
+            if (!info_menu_hook_active_) return false;
+            info_menu_hook_active_ = false;
+            uint32_t sel = c.regs[EAX];
+            if (sel < 16u && info_injected_actions_[sel] != 0) {
+                pending_ingame_menu_action_ = info_injected_actions_[sel];
+                c.regs[EAX] = 99u; // > 6 -> cleanly closes F3 정보 menu
+            } else if (sel >= 7u) {
+                c.regs[EAX] = 7u;  // 뒤로 / right-click cancel -> cleanly closes F3 정보 menu
+            }
+            return false;
+        });
+    }
+
+    constexpr uint32_t kHookSysMenuCall = 0x00464346u;
+    constexpr uint32_t kHookSysMenuRet  = 0x0046434Bu;
+    static const uint8_t kSigSysCall[]  = {0xE8, 0x7A, 0x20, 0xFA, 0xFF, 0x83, 0xC4, 0x08};
+    static const uint8_t kSigSysRet[]   = {0x83, 0xC4, 0x08, 0x83, 0xF8, 0x04, 0x77, 0x71};
+    if (ingame_menu_buf_va_ &&
+        matchSig(mem_, kHookSysMenuCall, kSigSysCall, sizeof(kSigSysCall)) &&
+        matchSig(mem_, kHookSysMenuRet, kSigSysRet, sizeof(kSigSysRet))) {
+        cpu_.addEipHook(kHookSysMenuCall, [this, writeMenuLabels](X86Cpu& c) -> bool {
+            sys_menu_hook_active_ = false;
+            if ((ingame_menu_flags_ & 0x08) == 0) return false;
+            uint32_t orig_ptr = mem_.read32(c.regs[ESP]);
+            uint32_t orig_cnt = mem_.read32(c.regs[ESP] + 4u);
+            if (!orig_ptr || orig_cnt != 6u || !mem_.isValidRange(orig_ptr, 6u * 16u)) return false;
+
+            uint32_t va_disc = 0, va_strat = 0, va_chron = 0, va_set = 0;
+            writeMenuLabels(va_disc, va_strat, va_chron, va_set);
+
+            uint8_t entry_buf[16];
+            for (uint32_t i = 0; i < 5u; ++i) {
+                mem_.readBytes(orig_ptr + i * 16u, entry_buf, 16u);
+                mem_.writeBytes(ingame_menu_buf_va_ + i * 16u, entry_buf, 16u);
+            }
+            // Index 5: 리마스터 설정
+            uint32_t dst = ingame_menu_buf_va_ + 5u * 16u;
+            mem_.write32(dst + 0u, va_set);
+            mem_.write32(dst + 4u, 1u);
+            mem_.write32(dst + 8u, 1u);
+            mem_.write32(dst + 12u, 0u);
+
+            // Index 6: original 뒤로
+            mem_.readBytes(orig_ptr + 5u * 16u, entry_buf, 16u);
+            mem_.writeBytes(ingame_menu_buf_va_ + 6u * 16u, entry_buf, 16u);
+
+            mem_.write32(c.regs[ESP], ingame_menu_buf_va_);
+            mem_.write32(c.regs[ESP] + 4u, 7u);
+            sys_menu_hook_active_ = true;
+            return false;
+        });
+
+        cpu_.addEipHook(kHookSysMenuRet, [this](X86Cpu& c) -> bool {
+            if (!sys_menu_hook_active_) return false;
+            sys_menu_hook_active_ = false;
+            uint32_t sel = c.regs[EAX];
+            if (sel == 5u) {
+                pending_ingame_menu_action_ = 4; // 리마스터 설정
+                c.regs[EAX] = 99u; // > 4 -> cleanly closes F5 기능 menu
+            } else if (sel >= 5u) {
+                c.regs[EAX] = 5u;  // 뒤로 / cancel
+            }
+            return false;
+        });
+    }
+}
+
+int Dk4Runner::consumeIngameMenuAction() {
+    int a = pending_ingame_menu_action_;
+    pending_ingame_menu_action_ = 0;
+    return a;
 }
 
 std::string Dk4Runner::getMarketAdviceJson() const {

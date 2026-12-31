@@ -1,29 +1,24 @@
 package com.exteins.dk4
 
 import android.app.Activity
-import android.app.AlertDialog
-import android.graphics.Typeface
 import android.view.Gravity
-import android.view.View
-import android.widget.Button
-import android.widget.CheckBox
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
-import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 
 /**
- * 1) Startup Launch Mode Picker (✨ 리마스터 모드 vs 🏛 원본 + 편의성 모드)
- * 2) Unified Remaster Control Center (🎛 리마스터 설정) where every feature can be toggled ON/OFF independently.
+ * Unified Remaster Launch Mode Picker & 4-Tab Remaster Control Center styled in Dk4Theme.
+ * Every single visual, audio, HUD, strategy, mod, and in-game menu integration feature
+ * can be toggled ON/OFF independently with instant live preview.
  */
 object RemasterSettingsDialog {
 
     /**
-     * Shown on app launch before starting the game (if config.askModeOnLaunch == true),
-     * letting the user pick Remaster Mode, Classic+QoL Mode, or jump straight into detailed settings.
+     * Shown on app launch (when askModeOnLaunch == true) so the user can pick:
+     *  1) ✨ 리마스터 모드 (추천)
+     *  2) ⚔ 패자 확장 모드 (운하 · 밸런스 · 올스타)
+     *  3) 🏛 원본 + 편의성 모드 (클래식)
      */
     fun showLaunchModeDialog(
         activity: Activity,
@@ -31,135 +26,123 @@ object RemasterSettingsDialog {
         onConfigApplied: () -> Unit,
         onStartGame: () -> Unit
     ) {
-        val d = activity.resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        fun dp(v: Int) = Dk4Theme.dp(activity, v)
+        var closeDialog: (() -> Unit)? = null
 
-        var dialog: AlertDialog? = null
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(8))
-        }
+        Dk4Theme.showDialog(
+            activity = activity,
+            title = "⚓ 대항해시대4 PK — 실행 모드 선택",
+            subtitle = "플레이 중에도 ⚙ 메뉴 또는 인게임 기능(F5) → 리마스터 설정에서 개별 ON/OFF 가능",
+            cancelable = false,
+            useMaxHeight = false,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("🎛 세부 설정", Dk4Theme.BtnStyle.SECONDARY, dismissAfter = true) {
+                    showControlCenter(activity, config, onConfigApplied) { onStartGame() }
+                },
+                Dk4Theme.DialogFooterBtn("이전 설정 그대로 시작", Dk4Theme.BtnStyle.GOLD, dismissAfter = true) {
+                    onConfigApplied()
+                    onStartGame()
+                }
+            )
+        ) { body, _, _, dismiss ->
+            closeDialog = dismiss
 
-        root.addView(TextView(activity).apply {
-            text = "플레이할 모드를 선택해 주세요.\n(게임 중에도 우측 상단 ⚙ → 🎛 리마스터에서 모든 항목을 개별 ON/OFF 할 수 있습니다)"
-            textSize = 12f
-            setTextColor(0xFF444444.toInt())
-            setPadding(0, 0, 0, dp(10))
-        })
+            fun addModeCard(
+                title: String,
+                badge: String,
+                desc: String,
+                fill: Int,
+                stroke: Int,
+                titleColor: Int,
+                onClick: () -> Unit
+            ) {
+                val card = Dk4Theme.makeCard(activity, fill, stroke, padHDp = 13, padVDp = 10).apply {
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { onClick() }
+                }
+                val topRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                topRow.addView(
+                    Dk4Theme.makeTitleText(activity, title, titleColor, 13.5f),
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                topRow.addView(Dk4Theme.makeBadge(activity, badge, 0xFF141C2E.toInt(), Dk4Theme.TEXT_GOLD, stroke))
+                card.addView(topRow)
+                card.addView(Dk4Theme.makeBodyText(activity, desc, Dk4Theme.TEXT_SECONDARY, 11.5f).apply {
+                    setPadding(0, dp(4), 0, 0)
+                })
+                body.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(7) })
+            }
 
-        fun makeModeCard(
-            title: String,
-            desc: String,
-            bgColor: Int,
-            titleColor: Int,
-            onClick: () -> Unit
-        ): LinearLayout = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bgColor)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            isClickable = true
-            isFocusable = true
-            addView(TextView(activity).apply {
-                text = title
-                textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(titleColor)
-            })
-            addView(TextView(activity).apply {
-                text = desc
-                textSize = 11.5f
-                setTextColor(0xFF333333.toInt())
-                setPadding(0, dp(3), 0, 0)
-            })
-            setOnClickListener { onClick() }
-        }
+            addModeCard(
+                title = "✨ 리마스터 모드",
+                badge = "추천",
+                desc = "• GPU 선명 업스케일(CAS) · 색감/분위기 보정 · 파도/항구/해전 환경음\n• 210종 확장 대발견물 · 인게임 정보(F3) 도감 통합 · 전략본부 · 40종 도전과제\n• 원작 해로 및 원작 밸런스 유지 (운하·난이도는 설정에서 언제든 ON)",
+                fill = Dk4Theme.BG_CARD_NAVY,
+                stroke = Dk4Theme.BORDER_GOLD_BRIGHT,
+                titleColor = Dk4Theme.TEXT_GOLD
+            ) {
+                config.applyRemasterPreset()
+                onConfigApplied()
+                closeDialog?.invoke()
+                Toast.makeText(activity, "✨ 리마스터 모드로 시작합니다", Toast.LENGTH_SHORT).show()
+                onStartGame()
+            }
 
-        val remasterCard = makeModeCard(
-            title = "✨ 리마스터 모드 (추천)",
-            desc = "• GPU 선명 업스케일(CAS) · 색감·환경음 · 210종 확장 대발견물\n• 황금항로·전략본부·전술 해전 HUD · 40종 도전과제 & 항해 일지\n• 원작 해로 & 원작 밸런스 유지 (운하·난이도는 설정에서 언제든 ON)",
-            bgColor = 0xFFE6F4FF.toInt(),
-            titleColor = 0xFF0E4A8A.toInt()
-        ) {
-            config.applyRemasterPreset()
-            onConfigApplied()
-            dialog?.dismiss()
-            Toast.makeText(activity, "✨ 리마스터 모드로 시작합니다", Toast.LENGTH_SHORT).show()
-            onStartGame()
-        }
+            addModeCard(
+                title = "⚔ 패자 확장 모드",
+                badge = "풀옵션",
+                desc = "• 리마스터 풀옵션 + 수에즈·파나마 운하(World_Canal.dat) 개통\n• AI 리마스터 밸런스 보정 · 선수상 자유 탈착 · 올스타 동료 영입 ON",
+                fill = Dk4Theme.BG_CARD_PURPLE,
+                stroke = Dk4Theme.BORDER_PURPLE,
+                titleColor = Dk4Theme.TEXT_LAVENDER
+            ) {
+                config.applyConquerorFullPreset()
+                onConfigApplied()
+                closeDialog?.invoke()
+                Toast.makeText(activity, "⚔ 패자 확장 모드로 시작합니다", Toast.LENGTH_SHORT).show()
+                onStartGame()
+            }
 
-        val conquerorCard = makeModeCard(
-            title = "⚔ 패자 확장 모드 (운하 · 밸런스 · 올스타)",
-            desc = "• 리마스터 풀옵션 + 수에즈·파나마 운하(조건부 50만G 개통)\n• AI 리마스터 밸런스 보정 · 선수상 자유 탈착 · 올스타 동료 영입 ON",
-            bgColor = 0xFFF2EBFF.toInt(),
-            titleColor = 0xFF4B1F80.toInt()
-        ) {
-            config.applyConquerorFullPreset()
-            onConfigApplied()
-            dialog?.dismiss()
-            Toast.makeText(activity, "⚔ 패자 확장 모드로 시작합니다", Toast.LENGTH_SHORT).show()
-            onStartGame()
-        }
+            addModeCard(
+                title = "🏛 원본 + 편의성 모드",
+                badge = "클래식",
+                desc = "• 1999년 원작 도트 그래픽 & 원작 오디오 & 원작 메뉴 그대로 유지\n• 시세 도우미 · 동료 공략 · 레이더 · 안전감속 · 단축 바만 활성화",
+                fill = Dk4Theme.BG_CARD_GOLD,
+                stroke = Dk4Theme.BORDER_BRASS,
+                titleColor = Dk4Theme.TEXT_PRIMARY
+            ) {
+                config.applyClassicQolPreset()
+                onConfigApplied()
+                closeDialog?.invoke()
+                Toast.makeText(activity, "🏛 원본 + 편의성 모드로 시작합니다", Toast.LENGTH_SHORT).show()
+                onStartGame()
+            }
 
-        val classicQolCard = makeModeCard(
-            title = "🏛 원본 + 편의성 모드 (클래식)",
-            desc = "• 1999년 원작 도트 그래픽 & 원작 오디오 그대로 유지\n• GPU 색감·환경음·계기판 OFF / 시세·공략·레이더·안전감속·단축 바만 ON",
-            bgColor = 0xFFFFF6E5.toInt(),
-            titleColor = 0xFF7A4B00.toInt()
-        ) {
-            config.applyClassicQolPreset()
-            onConfigApplied()
-            dialog?.dismiss()
-            Toast.makeText(activity, "🏛 원본 + 편의성 모드로 시작합니다", Toast.LENGTH_SHORT).show()
-            onStartGame()
-        }
-
-        root.addView(remasterCard, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(6) })
-
-        root.addView(conquerorCard, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(6) })
-
-        root.addView(classicQolCard, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8) })
-
-        val cbAsk = CheckBox(activity).apply {
-            text = "매번 앱 실행 시 모드 선택 창 표시"
-            textSize = 12f
-            isChecked = config.askModeOnLaunch
-            setOnCheckedChangeListener { _, checked ->
+            val askRow = Dk4Theme.makeToggleRow(
+                activity,
+                title = "매번 앱 실행 시 모드 선택 창 표시",
+                subtitle = "OFF 시 현재 선택된 프리셋으로 즉시 실행됩니다",
+                initialChecked = config.askModeOnLaunch
+            ) { checked ->
                 config.askModeOnLaunch = checked
                 config.save()
             }
+            body.addView(askRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) })
         }
-        root.addView(cbAsk)
-
-        val scroll = ScrollView(activity).apply { addView(root) }
-        dialog = AlertDialog.Builder(activity)
-            .setTitle("⚓ 대항해시대4 PK 실행 모드")
-            .setView(scroll)
-            .setCancelable(false)
-            .setNeutralButton("🎛 세부 설정") { _, _ ->
-                showControlCenter(activity, config, onConfigApplied) {
-                    onStartGame()
-                }
-            }
-            .setNegativeButton("이전 설정 그대로") { _, _ ->
-                onConfigApplied()
-                onStartGame()
-            }
-            .create()
-        dialog.show()
     }
 
     /**
-     * Unified Remaster Control Center (🎛 리마스터 설정).
-     * Hosts 1-tap Presets + 3 clean category tabs where EVERY feature has an individual ON/OFF switch.
+     * Unified 4-Tab Remaster Control Center (🎛 리마스터 설정 센터).
      */
     fun showControlCenter(
         activity: Activity,
@@ -167,406 +150,370 @@ object RemasterSettingsDialog {
         onConfigChanged: () -> Unit,
         onDismiss: () -> Unit
     ) {
-        val d = activity.resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        fun dp(v: Int) = Dk4Theme.dp(activity, v)
 
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(6))
-        }
+        Dk4Theme.showDialog(
+            activity = activity,
+            title = "🎛 리마스터 설정 센터",
+            subtitle = "현재 모드: ${RemasterConfig.modeLabel(config.activeModePreset)}  ·  모든 기능 개별 ON/OFF 실시간 반영",
+            useMaxHeight = true,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("닫기", Dk4Theme.BtnStyle.GOLD, dismissAfter = true)
+            ),
+            onDismiss = onDismiss
+        ) { body, outerScroll, subtitleView, _ ->
 
-        // Preset Quick-Bar (4 presets)
-        val presetBar = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(5))
-        }
-        val pRemasterBtn = Button(activity).apply { text = "✨ 리마스터"; isAllCaps = false; textSize = 10f; minHeight = dp(32); minimumHeight = dp(32) }
-        val pFullBtn = Button(activity).apply { text = "⚔ 패자확장"; isAllCaps = false; textSize = 10f; minHeight = dp(32); minimumHeight = dp(32) }
-        val pClassicBtn = Button(activity).apply { text = "🏛 원본+편의"; isAllCaps = false; textSize = 10f; minHeight = dp(32); minimumHeight = dp(32) }
-        val pPureBtn = Button(activity).apply { text = "📼 순정OFF"; isAllCaps = false; textSize = 10f; minHeight = dp(32); minimumHeight = dp(32) }
-        presetBar.addView(pRemasterBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(2) })
-        presetBar.addView(pFullBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(2) })
-        presetBar.addView(pClassicBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(2) })
-        presetBar.addView(pPureBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(presetBar)
+            fun refreshSubtitle() {
+                subtitleView.text = "현재 모드: ${RemasterConfig.modeLabel(config.activeModePreset)}  ·  모든 기능 개별 ON/OFF 실시간 반영"
+            }
 
-        // Category Tabs (4 tabs covering all 5 pillars)
-        val tabBar = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(4))
-        }
-        val tabVisualBtn = Button(activity).apply { text = "🎨 그래픽·음"; isAllCaps = false; textSize = 10.5f; minHeight = dp(32); minimumHeight = dp(32) }
-        val tabQolBtn = Button(activity).apply { text = "🧭 편의·HUD"; isAllCaps = false; textSize = 10.5f; minHeight = dp(32); minimumHeight = dp(32) }
-        val tabModBtn = Button(activity).apply { text = "⚓ 모드·밸런"; isAllCaps = false; textSize = 10.5f; minHeight = dp(32); minimumHeight = dp(32) }
-        val tabCtrlBtn = Button(activity).apply { text = "🎮 화면·패드"; isAllCaps = false; textSize = 10.5f; minHeight = dp(32); minimumHeight = dp(32) }
-        tabBar.addView(tabVisualBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(2) })
-        tabBar.addView(tabQolBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(2) })
-        tabBar.addView(tabModBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(2) })
-        tabBar.addView(tabCtrlBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(tabBar)
+            // 1) Quick One-Tap Presets Strip
+            val presetRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            val pRemaster = Dk4Theme.makeButton(activity, "✨ 리마스터", Dk4Theme.BtnStyle.GOLD, 10.5f, 6, 6)
+            val pConqueror = Dk4Theme.makeButton(activity, "⚔ 패자확장", Dk4Theme.BtnStyle.PRIMARY, 10.5f, 6, 6)
+            val pClassic = Dk4Theme.makeButton(activity, "🏛 원본+편의", Dk4Theme.BtnStyle.SECONDARY, 10.5f, 6, 6)
+            val pOriginal = Dk4Theme.makeButton(activity, "📼 순정 OFF", Dk4Theme.BtnStyle.SECONDARY, 10.5f, 6, 6)
+            presetRow.addView(pRemaster, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+            presetRow.addView(pConqueror, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+            presetRow.addView(pClassic, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+            presetRow.addView(pOriginal, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            body.addView(presetRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) })
 
-        val contentBox = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(16))
-        }
-        root.addView(contentBox, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
+            // 2) 4-Tab Bar
+            val tabBar = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            var currentTab = 0
+            val contentBox = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(6), 0, dp(8))
+            }
 
-        // Single outer ScrollView guarantees smooth full scrolling in both landscape & portrait!
-        val outerScroll = ScrollView(activity).apply {
-            isScrollbarFadingEnabled = false
-            addView(root)
-        }
+            lateinit var renderCurrentTab: () -> Unit
 
-        var activeTab = 0
-
-        fun addHeader(title: String) {
-            contentBox.addView(TextView(activity).apply {
-                text = title
-                textSize = 13f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(0xFF1A4C6E.toInt())
-                setPadding(0, dp(8), 0, dp(3))
-            })
-        }
-
-        fun addToggle(label: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
-            contentBox.addView(CheckBox(activity).apply {
-                text = label
-                textSize = 12f
-                isChecked = checked
-                setOnCheckedChangeListener { _, isChecked ->
-                    config.activeModePreset = RemasterConfig.MODE_CUSTOM
-                    onToggle(isChecked)
-                    config.save()
-                    onConfigChanged()
-                }
-            })
-        }
-
-        fun renderCurrentTab() {
-            tabVisualBtn.alpha = if (activeTab == 0) 1.0f else 0.62f
-            tabQolBtn.alpha = if (activeTab == 1) 1.0f else 0.62f
-            tabModBtn.alpha = if (activeTab == 2) 1.0f else 0.62f
-            tabCtrlBtn.alpha = if (activeTab == 3) 1.0f else 0.62f
-            contentBox.removeAllViews()
-            when (activeTab) {
-                0 -> {
-                    addHeader("🖼 GPU 업스케일링 셰이더 (OpenGL ES)")
-                    val shaderGroup = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
-                    val rNear = RadioButton(activity).apply {
-                        id = View.generateViewId()
-                        text = "원작 도트 (Sharp Nearest) — 1:1 픽셀 원본"
-                        textSize = 11.5f
-                    }
-                    val rBilin = RadioButton(activity).apply {
-                        id = View.generateViewId()
-                        text = "부드러운 보간 (Bilinear)"
-                        textSize = 11.5f
-                    }
-                    val rCas = RadioButton(activity).apply {
-                        id = View.generateViewId()
-                        text = "선명 업스케일 (CAS Sharp) — 또렷한 붓터치·텍스트 (추천)"
-                        textSize = 11.5f
-                    }
-                    val rSmart = RadioButton(activity).apply {
-                        id = View.generateViewId()
-                        text = "수채화 보존 HD (Smart Edge) — 대각선 계단 완화 + 선명화"
-                        textSize = 11.5f
-                    }
-                    shaderGroup.addView(rNear)
-                    shaderGroup.addView(rBilin)
-                    shaderGroup.addView(rCas)
-                    shaderGroup.addView(rSmart)
-                    shaderGroup.check(
-                        when (config.shaderMode) {
-                            RemasterConfig.SHADER_NEAREST -> rNear.id
-                            RemasterConfig.SHADER_BILINEAR -> rBilin.id
-                            RemasterConfig.SHADER_SMART_HD -> rSmart.id
-                            else -> rCas.id
-                        }
-                    )
-                    shaderGroup.setOnCheckedChangeListener { _, cid ->
-                        config.activeModePreset = RemasterConfig.MODE_CUSTOM
-                        config.shaderMode = when (cid) {
-                            rNear.id -> RemasterConfig.SHADER_NEAREST
-                            rBilin.id -> RemasterConfig.SHADER_BILINEAR
-                            rSmart.id -> RemasterConfig.SHADER_SMART_HD
-                            else -> RemasterConfig.SHADER_CAS_SHARP
-                        }
-                        config.save()
-                        onConfigChanged()
-                    }
-                    contentBox.addView(shaderGroup)
-
-                    addHeader("🌅 색감 · 분위기 · 사운드")
-                    addToggle("항해 색감 보정 (선명한 바다·생생한 톤업)", config.vividColorEnabled) {
-                        config.vividColorEnabled = it
-                    }
-                    addToggle("동적 분위기 톤 (항구 따뜻한 빛 · 해전 긴장 비네팅)", config.sceneAtmosphereEnabled) {
-                        config.sceneAtmosphereEnabled = it
-                    }
-                    addToggle("동적 환경음 (해상 파도 · 항구 갈매기 · 해전 포성)", config.ambientAudioEnabled) {
-                        config.ambientAudioEnabled = it
-                    }
-                    addToggle("BGM 부드러운 크로스페이드 전환", config.bgmCrossfadeEnabled) {
-                        config.bgmCrossfadeEnabled = it
-                    }
-
-                    val ambLabel = TextView(activity).apply {
-                        text = "🌊 환경음 볼륨: ${config.ambientVolumePct}%"
-                        textSize = 12f
-                        setPadding(dp(4), dp(6), 0, dp(2))
-                    }
-                    val ambBar = SeekBar(activity).apply {
-                        max = 100
-                        progress = config.ambientVolumePct
-                        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                            override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                                if (!fromUser) return
-                                config.ambientVolumePct = value
-                                ambLabel.text = "🌊 환경음 볼륨: ${config.ambientVolumePct}%"
-                                onConfigChanged()
-                            }
-                            override fun onStartTrackingTouch(sb: SeekBar?) {}
-                            override fun onStopTrackingTouch(sb: SeekBar?) { config.save() }
-                        })
-                    }
-                    contentBox.addView(ambLabel)
-                    contentBox.addView(ambBar)
-
-                    addHeader("🔤 폰트 스타일 (실시간 즉시 전환)")
-                    val fontGroup = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
-                    val fHybrid = RadioButton(activity).apply {
-                        id = View.generateViewId()
-                        text = "하이브리드 — 메뉴 12px 픽셀 + 대화 16px 고딕 (추천)"
-                        textSize = 11.5f
-                    }
-                    val fPixel = RadioButton(activity).apply {
-                        id = View.generateViewId()
-                        text = "전체 픽셀 (Galmuri11)"
-                        textSize = 11.5f
-                    }
-                    val fGothic = RadioButton(activity).apply {
-                        id = View.generateViewId()
-                        text = "전체 고딕 (나눔바른고딕)"
-                        textSize = 11.5f
-                    }
-                    fontGroup.addView(fHybrid)
-                    fontGroup.addView(fPixel)
-                    fontGroup.addView(fGothic)
-                    fontGroup.check(
-                        when (config.fontPreset) {
-                            HotPatchManager.FONT_PRESET_PIXEL -> fPixel.id
-                            HotPatchManager.FONT_PRESET_GOTHIC -> fGothic.id
-                            else -> fHybrid.id
-                        }
-                    )
-                    fontGroup.setOnCheckedChangeListener { _, cid ->
-                        config.activeModePreset = RemasterConfig.MODE_CUSTOM
-                        config.fontPreset = when (cid) {
-                            fPixel.id -> HotPatchManager.FONT_PRESET_PIXEL
-                            fGothic.id -> HotPatchManager.FONT_PRESET_GOTHIC
-                            else -> HotPatchManager.FONT_PRESET_HYBRID
-                        }
-                        config.save()
-                        onConfigChanged()
-                    }
-                    contentBox.addView(fontGroup)
-                }
-
-                1 -> {
-                    addHeader("🧭 실시간 HUD · 계기판")
-                    addToggle("좌측 여백 라이브 항해 계기판 (소지금·좌표·풍향·식량/물)", config.sideCockpitEnabled) {
-                        config.sideCockpitEnabled = it
-                    }
-                    addToggle("교역소 실시간 시세 · 유행(🔥) · 추천도시 배너", config.tradeAdvisorEnabled) {
-                        config.tradeAdvisorEnabled = it
-                    }
-                    addToggle("항해 중 발견물 · 숨겨진 보물 근접 레이더", config.radarEnabled) {
-                        config.radarEnabled = it
-                    }
-                    addToggle("투자 · 교역 · 자동이동 · 해전 우측 원터치 단축 바", config.contextualBarEnabled) {
-                        config.contextualBarEnabled = it
-                    }
-
-                    addHeader("🗿 대발견물 · 탐험 (210종 확장)")
-                    addToggle("확장 대발견물 · 주점 소문 · 항구 길드 보고 보상 (210종)", config.extendedDiscoveryEnabled) {
-                        config.extendedDiscoveryEnabled = it
-                    }
-                    addToggle("미발견 대발견물 · 숨겨진 장비 좌표 스포일러 표시 (OFF 시 추리)", config.discoveryCoordHintEnabled) {
-                        config.discoveryCoordHintEnabled = it
-                    }
-
-                    addHeader("⚔ 전략 본부 · 전술 해전 HUD")
-                    addToggle("전술 해전 오버레이 HUD (아군·적군 함선 내구도/선원 비교)", config.tacticalBattleHudEnabled) {
-                        config.tacticalBattleHudEnabled = it
-                    }
-                    addToggle("전략 본부 메뉴 표시 (황금항로·지방함대·항해사 A/B·장비 도감)", config.strategyHubEnabled) {
-                        config.strategyHubEnabled = it
-                    }
-
-                    addHeader("⚓ 항해 · 편의 · 세이브 자동화")
-                    addToggle("동료 위치 · 시나리오 공략 · 발견물 도감 버튼 표시", config.scenarioGuideEnabled) {
-                        config.scenarioGuideEnabled = it
-                    }
-                    addToggle("수동항해 자동 돛 조정 (풍향 자동 추적)", config.autoSailTrimEnabled) {
-                        config.autoSailTrimEnabled = it
-                    }
-                    addToggle("안전 자동 감속 (식량·물 5일↓ / 피로 80+ / 해전 시 1x)", config.safetySlowdownEnabled) {
-                        config.safetySlowdownEnabled = it
-                    }
-                    addToggle("항구 입항 자동저장 3슬롯 순환 링", config.autoPortSaveEnabled) {
-                        config.autoPortSaveEnabled = it
-                    }
-                }
-
-                2 -> {
-                    addHeader("🏗 수에즈 · 파나마 운하 모드 (World_Canal.dat)")
-                    val canalGroup = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
-                    val cOff = RadioButton(activity).apply { id = View.generateViewId(); text = "OFF — 1999 원작 해로"; textSize = 11.5f }
-                    val cOn = RadioButton(activity).apply { id = View.generateViewId(); text = "ON — 즉시 수에즈·파나마 운하 개통"; textSize = 11.5f }
-                    val cCond = RadioButton(activity).apply { id = View.generateViewId(); text = "조건부 개통 — 자금 50만G 기부 시 운하 개통"; textSize = 11.5f }
-                    canalGroup.addView(cOff); canalGroup.addView(cOn); canalGroup.addView(cCond)
-                    canalGroup.check(
-                        when (config.canalMode) {
-                            RemasterConfig.CANAL_IMMEDIATE -> cOn.id
-                            RemasterConfig.CANAL_CONDITIONAL -> cCond.id
-                            else -> cOff.id
-                        }
-                    )
-                    canalGroup.setOnCheckedChangeListener { _, cid ->
-                        config.activeModePreset = RemasterConfig.MODE_CUSTOM
-                        config.canalMode = when (cid) {
-                            cOn.id -> RemasterConfig.CANAL_IMMEDIATE
-                            cCond.id -> RemasterConfig.CANAL_CONDITIONAL
-                            else -> RemasterConfig.CANAL_OFF
-                        }
-                        config.save()
-                        onConfigChanged()
-                    }
-                    contentBox.addView(canalGroup)
-
-                    addHeader("⚔ 난이도 · AI 세력 밸런스")
-                    val diffGroup = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
-                    val dClassic = RadioButton(activity).apply { id = View.generateViewId(); text = "클래식 — 원작 그대로의 난이도"; textSize = 11.5f }
-                    val dBal = RadioButton(activity).apply { id = View.generateViewId(); text = "리마스터 밸런스 — 중후반 AI 자금·함대 꾸준한 보강"; textSize = 11.5f }
-                    val dHard = RadioButton(activity).apply { id = View.generateViewId(); text = "패자 하드코어 — 강력한 AI 자금·함대 고속 정비"; textSize = 11.5f }
-                    diffGroup.addView(dClassic); diffGroup.addView(dBal); diffGroup.addView(dHard)
-                    diffGroup.check(
-                        when (config.difficultyMode) {
-                            RemasterConfig.DIFF_BALANCE -> dBal.id
-                            RemasterConfig.DIFF_HARDCORE -> dHard.id
-                            else -> dClassic.id
-                        }
-                    )
-                    diffGroup.setOnCheckedChangeListener { _, cid ->
-                        config.activeModePreset = RemasterConfig.MODE_CUSTOM
-                        config.difficultyMode = when (cid) {
-                            dBal.id -> RemasterConfig.DIFF_BALANCE
-                            dHard.id -> RemasterConfig.DIFF_HARDCORE
-                            else -> RemasterConfig.DIFF_CLASSIC
-                        }
-                        config.save()
-                        onConfigChanged()
-                    }
-                    contentBox.addView(diffGroup)
-
-                    addHeader("🔧 원작 불합리 개선 · 리소스 팩 · 기록")
-                    addToggle("선수상 탈착·인벤토리 회수 허용 (🏆 일지·모드에서 실행)", config.figureheadSwapEnabled) {
-                        config.figureheadSwapEnabled = it
-                    }
-                    addToggle("올스타 동료 영입 모드 (주인공 제한 없이 타 주인공 동료 영입)", config.allStarsModeEnabled) {
-                        config.allStarsModeEnabled = it
-                    }
-                    addToggle("외부 HD 초상화·CG·커스텀 OST 팩 오버라이드 사용", config.hdAssetPackEnabled) {
-                        config.hdAssetPackEnabled = it
-                    }
-                    addToggle("40종 도전과제 달성 알림 & 항해 일지 자동 기록", config.achievementsEnabled) {
-                        config.achievementsEnabled = it
-                    }
-                    addToggle("🌟 신대항해 샌드박스 커스텀 도구 잠금 해제", config.sandboxToolsEnabled) {
-                        config.sandboxToolsEnabled = it
-                    }
-                }
-
-                else -> {
-                    addHeader("📱 화면 방향 · 런처")
-                    addToggle("세로 한손 모드 (상단 4:3 게임화면 · 하단 패드)", config.portraitMode) {
-                        config.portraitMode = it
-                    }
-                    addToggle("앱 시작 시 [리마스터 / 원본+편의성] 모드 선택 창 표시", config.askModeOnLaunch) {
-                        config.askModeOnLaunch = it
-                    }
-
-                    addHeader("🎚 패드 투명도")
-                    val alphaLabel = TextView(activity).apply {
-                        text = "패드 투명도: ${config.padAlphaPct}%"
-                        textSize = 12.5f
-                        setPadding(dp(4), dp(4), 0, dp(2))
-                    }
-                    val alphaBar = SeekBar(activity).apply {
-                        max = 65 // 35..100
-                        progress = (config.padAlphaPct - 35).coerceIn(0, 65)
-                        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                            override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                                if (!fromUser) return
-                                config.padAlphaPct = (value + 35).coerceIn(35, 100)
-                                alphaLabel.text = "패드 투명도: ${config.padAlphaPct}%"
-                                onConfigChanged()
-                            }
-                            override fun onStartTrackingTouch(sb: SeekBar?) {}
-                            override fun onStopTrackingTouch(sb: SeekBar?) { config.save() }
-                        })
-                    }
-                    contentBox.addView(alphaLabel)
-                    contentBox.addView(alphaBar)
+            val tabBtns = listOf("🎨 그래픽·음향", "🧭 편의·도감", "⚓ 모드·밸런스", "🎮 화면·패드").mapIndexed { idx, lbl ->
+                Dk4Theme.makeTabButton(activity, lbl) {
+                    currentTab = idx
+                    renderCurrentTab()
+                    outerScroll.scrollTo(0, 0)
                 }
             }
-            outerScroll.scrollTo(0, 0)
-        }
+            tabBtns.forEachIndexed { idx, b ->
+                tabBar.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < tabBtns.lastIndex) rightMargin = dp(4)
+                })
+            }
+            body.addView(tabBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            body.addView(contentBox, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
 
-        pRemasterBtn.setOnClickListener {
-            config.applyRemasterPreset()
-            onConfigChanged()
-            renderCurrentTab()
-            Toast.makeText(activity, "✨ 리마스터 추천 프리셋 적용", Toast.LENGTH_SHORT).show()
-        }
-        pFullBtn.setOnClickListener {
-            config.applyConquerorFullPreset()
-            onConfigChanged()
-            renderCurrentTab()
-            Toast.makeText(activity, "⚔ 패자 확장판 프리셋 적용 (운하·밸런스·올스타 ON)", Toast.LENGTH_SHORT).show()
-        }
-        pClassicBtn.setOnClickListener {
-            config.applyClassicQolPreset()
-            onConfigChanged()
-            renderCurrentTab()
-            Toast.makeText(activity, "🏛 원본 + 편의성 프리셋 적용", Toast.LENGTH_SHORT).show()
-        }
-        pPureBtn.setOnClickListener {
-            config.applyPureOriginalPreset()
-            onConfigChanged()
-            renderCurrentTab()
-            Toast.makeText(activity, "📼 순정 원작 모드 (모든 확장 기능 OFF)", Toast.LENGTH_SHORT).show()
-        }
+            fun markCustomAndApply() {
+                config.activeModePreset = RemasterConfig.MODE_CUSTOM
+                config.save()
+                refreshSubtitle()
+                onConfigChanged()
+            }
 
-        tabVisualBtn.setOnClickListener { activeTab = 0; renderCurrentTab() }
-        tabQolBtn.setOnClickListener { activeTab = 1; renderCurrentTab() }
-        tabModBtn.setOnClickListener { activeTab = 2; renderCurrentTab() }
-        tabCtrlBtn.setOnClickListener { activeTab = 3; renderCurrentTab() }
+            fun addSection(title: String) {
+                contentBox.addView(Dk4Theme.makeSectionHeader(activity, title, topMarginDp = 7))
+            }
 
-        renderCurrentTab()
+            fun addToggle(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+                val row = Dk4Theme.makeToggleRow(activity, title, desc, checked) { isChecked ->
+                    onChange(isChecked)
+                    markCustomAndApply()
+                }
+                contentBox.addView(row, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(5) })
+            }
 
-        AlertDialog.Builder(activity)
-            .setTitle("🎛 리마스터 설정 센터 (${RemasterConfig.modeLabel(config.activeModePreset)})")
-            .setView(outerScroll)
-            .setPositiveButton("닫기", null)
-            .setOnDismissListener { onDismiss() }
-            .show()
+            fun addChoiceCard(
+                title: String,
+                subtitle: String,
+                options: List<Pair<Int, String>>,
+                selectedValue: Int,
+                onSelect: (Int) -> Unit
+            ) {
+                val card = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD, Dk4Theme.BORDER_BRASS_DIM, padHDp = 11, padVDp = 9)
+                card.addView(Dk4Theme.makeTitleText(activity, title, Dk4Theme.TEXT_GOLD, 12.5f))
+                if (subtitle.isNotEmpty()) {
+                    card.addView(Dk4Theme.makeBodyText(activity, subtitle, Dk4Theme.TEXT_MUTED, 10.5f).apply {
+                        setPadding(0, dp(2), 0, dp(6))
+                    })
+                }
+                val optGrid = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                var idx = 0
+                while (idx < options.size) {
+                    val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    for (col in 0..1) {
+                        if (idx >= options.size) break
+                        val (value, label) = options[idx]
+                        val active = (value == selectedValue)
+                        val btn = Dk4Theme.makeButton(
+                            activity,
+                            label = if (active) "✓ $label" else label,
+                            style = if (active) Dk4Theme.BtnStyle.GOLD else Dk4Theme.BtnStyle.SECONDARY,
+                            textSizeSp = 11f,
+                            padHDp = 6,
+                            padVDp = 7
+                        ) {
+                            onSelect(value)
+                            markCustomAndApply()
+                            renderCurrentTab()
+                        }
+                        row.addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (col == 0 && idx + 1 < options.size) rightMargin = dp(5)
+                        })
+                        idx++
+                    }
+                    optGrid.addView(row, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(4) })
+                }
+                card.addView(optGrid)
+                contentBox.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) })
+            }
+
+            fun addSliderCard(title: String, value: Int, minVal: Int, maxVal: Int, suffix: String, onChanged: (Int) -> Unit) {
+                val card = Dk4Theme.makeCard(activity, Dk4Theme.BG_CARD, Dk4Theme.BORDER_BRASS_DIM, padHDp = 11, padVDp = 8)
+                val lbl = Dk4Theme.makeTitleText(activity, "$title: $value$suffix", Dk4Theme.TEXT_PRIMARY, 12f)
+                card.addView(lbl)
+                val bar = SeekBar(activity).apply {
+                    max = maxVal - minVal
+                    progress = (value - minVal).coerceIn(0, max)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            val v = p + minVal
+                            lbl.text = "$title: $v$suffix"
+                            if (fromUser) onChanged(v)
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {
+                            config.save()
+                            onConfigChanged()
+                        }
+                    })
+                }
+                card.addView(bar, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) })
+                contentBox.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) })
+            }
+
+            renderCurrentTab = {
+                tabBtns.forEachIndexed { idx, b -> Dk4Theme.styleTabButton(activity, b, idx == currentTab) }
+                contentBox.removeAllViews()
+
+                when (currentTab) {
+                    0 -> {
+                        addSection("GPU 화질 업스케일 & 색감")
+                        addChoiceCard(
+                            title = "실시간 GPU 업스케일 셰이더",
+                            subtitle = "OpenGL ES 2.0 하드웨어 가속 필터 (즉시 반영)",
+                            options = listOf(
+                                RemasterConfig.SHADER_NEAREST to "원작 도트",
+                                RemasterConfig.SHADER_BILINEAR to "부드러운 보간",
+                                RemasterConfig.SHADER_CAS_SHARP to "선명 업스케일 (추천)",
+                                RemasterConfig.SHADER_SMART_HD to "수채화 보존 HD"
+                            ),
+                            selectedValue = config.shaderMode
+                        ) { config.shaderMode = it }
+
+                        addToggle("수채화 색감 보정 (Vivid)", "16비트 원작 색상을 풍부하고 생생하게 보정", config.vividColorEnabled) {
+                            config.vividColorEnabled = it
+                        }
+                        addToggle("장면별 분위기 효과", "항해(청량) · 항구(따뜻함) · 해전(긴장감) 미세 톤 연출", config.sceneAtmosphereEnabled) {
+                            config.sceneAtmosphereEnabled = it
+                        }
+
+                        addSection("폰트 & 사운드 리마스터")
+                        addChoiceCard(
+                            title = "인게임 한글 폰트 프리셋",
+                            subtitle = "작은 상태창과 대사창 가독성 취향에 맞게 선택",
+                            options = listOf(
+                                HotPatchManager.FONT_PRESET_HYBRID to "하이브리드 (추천)",
+                                HotPatchManager.FONT_PRESET_PIXEL to "전체 픽셀 (Galmuri)",
+                                HotPatchManager.FONT_PRESET_GOTHIC to "전체 고딕 (나눔바른)"
+                            ),
+                            selectedValue = config.fontPreset
+                        ) { config.fontPreset = it }
+
+                        addToggle("실시간 바다·항구·해전 환경음", "파도·바람·항구 갈매기·해전 웅장함을 스테레오 합성", config.ambientAudioEnabled) {
+                            config.ambientAudioEnabled = it
+                        }
+                        addSliderCard("환경음 볼륨", config.ambientVolumePct, 0, 100, "%") {
+                            config.ambientVolumePct = it
+                            onConfigChanged()
+                        }
+                        addToggle("BGM 부드러운 크로스페이드", "항구↔바다↔해전 전환 시 배경음악 페이드 인/아웃", config.bgmCrossfadeEnabled) {
+                            config.bgmCrossfadeEnabled = it
+                        }
+                    }
+
+                    1 -> {
+                        addSection("인게임 메뉴 통합 & 대발견물")
+                        addToggle(
+                            "인게임 정보(F3) · 기능(F5) 메뉴 통합",
+                            "게임 내 [정보] 메뉴에 '대발견물 도감·전략 본부·항해 일지', [기능] 메뉴에 '리마스터 설정' 항목을 직접 추가",
+                            config.ingameMenuIntegrationEnabled
+                        ) { config.ingameMenuIntegrationEnabled = it }
+
+                        addToggle(
+                            "확장 대발견물 시스템 (7대양 210종)",
+                            "항구 주점 소문 · 해상 탐색 발견 카드 · 길드 일괄 보고(+G 보상)",
+                            config.extendedDiscoveryEnabled
+                        ) { config.extendedDiscoveryEnabled = it }
+
+                        addToggle(
+                            "소문 수첩 좌표 스포일러 표시",
+                            "OFF 시 소문 문구로 추리 탐색 · ON 시 정확한 위도/경도·방위 표시",
+                            config.discoveryCoordHintEnabled
+                        ) { config.discoveryCoordHintEnabled = it }
+
+                        addSection("전략 본부 & 해전·항해 계기판")
+                        addToggle("⚔ 전략 본부 (황금항로·지방함대·항해사·장비)", "황금 교역 항로, 지방함대 관제, 항해사 A/B 게이지, 208종 장비 비교", config.strategyHubEnabled) {
+                            config.strategyHubEnabled = it
+                        }
+                        addToggle("⚔ 전술 해전 오버레이 HUD", "포격전·백병전·일기토 시 아군 vs 적 함선별 내구도·선원 실시간 표시", config.tacticalBattleHudEnabled) {
+                            config.tacticalBattleHudEnabled = it
+                        }
+                        addToggle("좌측 레터박스 라이브 계기판", "가로 화면 좌측 여백에 날짜·자금·식량/물·선원·피로도·풍향 상시 표시", config.sideCockpitEnabled) {
+                            config.sideCockpitEnabled = it
+                        }
+                        addToggle("교역소 시세 & 추천 매각 도시", "교역품 선택 시 현재 시세 및 최고가 추천 도시 상단 안내", config.tradeAdvisorEnabled) {
+                            config.tradeAdvisorEnabled = it
+                        }
+                        addToggle("해상 발견물 레이더 & 위험 경고", "미발견 대발견물 근접 감지, 식량·물·피로도 경고 배너", config.radarEnabled) {
+                            config.radarEnabled = it
+                        }
+                        addToggle("위험·해전 자동 1x 감속", "해전 돌입 또는 보급 위험 시 배속을 자동으로 1배속 감속", config.safetySlowdownEnabled) {
+                            config.safetySlowdownEnabled = it
+                        }
+                        addToggle("수동 항해 자동 돛 조정", "수동 항해 중 풍향에 맞춰 돛 각도를 자동으로 최적 유지", config.autoSailTrimEnabled) {
+                            config.autoSailTrimEnabled = it
+                        }
+                        addToggle("상황별 단축 액션 바", "투자 20칸·일괄매각·최대구매·입항/바다위로 원터치 바 표시", config.contextualBarEnabled) {
+                            config.contextualBarEnabled = it
+                        }
+                        addToggle("동료 위치 & 시나리오 공략 버튼", "오른쪽 기능패드에 동료·이벤트·발견물 도감 빠른 버튼 표시", config.scenarioGuideEnabled) {
+                            config.scenarioGuideEnabled = it
+                        }
+                        addToggle("입항 시 자동 3슬롯 링 세이브", "항구 입항 때마다 백업 슬롯 1→2→3 자동 순환 저장", config.autoPortSaveEnabled) {
+                            config.autoPortSaveEnabled = it
+                        }
+                    }
+
+                    2 -> {
+                        addSection("운하 확장 & 난이도 밸런스")
+                        val hasCanal = NativeBridge.nativeHasCanalMap()
+                        addChoiceCard(
+                            title = "🌊 수에즈·파나마 운하 확장 (World_Canal.dat)",
+                            subtitle = if (hasCanal) "게임 폴더에서 World_Canal.dat 감지됨 (변경 후 재시작 시 반영)" else "게임 폴더에 World_Canal.dat가 없어 원작 해로로 유지됩니다",
+                            options = listOf(
+                                RemasterConfig.CANAL_OFF to "OFF (원작 해로)",
+                                RemasterConfig.CANAL_IMMEDIATE to "즉시 개통 (ON)",
+                                RemasterConfig.CANAL_CONDITIONAL to "조건부 (50만G)"
+                            ),
+                            selectedValue = config.canalMode
+                        ) { config.canalMode = it }
+
+                        addChoiceCard(
+                            title = "⚔ 난이도 & AI 밸런스 프리셋",
+                            subtitle = "중·후반 라이벌 세력 자금 및 비전투 함선 내구도 자동 보정",
+                            options = listOf(
+                                RemasterConfig.DIFF_CLASSIC to "클래식 (원작)",
+                                RemasterConfig.DIFF_BALANCE to "리마스터 밸런스",
+                                RemasterConfig.DIFF_HARDCORE to "패자 하드코어"
+                            ),
+                            selectedValue = config.difficultyMode
+                        ) { config.difficultyMode = it }
+
+                        addSection("원작 편의 룰 · 리소스 팩 · 일지")
+                        addToggle("🦁 선수상 자유 탈착·회수", "장착 중인 선수상을 버리지 않고 보관함으로 회수 (🏆 일지·모드)", config.figureheadSwapEnabled) {
+                            config.figureheadSwapEnabled = it
+                        }
+                        addToggle("👥 올스타 동료 모드", "주인공 제한 없이 모든 항해사를 영입 가능 (🏆 일지·모드)", config.allStarsModeEnabled) {
+                            config.allStarsModeEnabled = it
+                        }
+                        addToggle("🎨 외부 HD 그래픽 · 커스텀 OST 팩", "hd_pack 폴더의 고해상도 이미지·커스텀 BGM을 원본보다 우선 로드", config.hdAssetPackEnabled) {
+                            config.hdAssetPackEnabled = it
+                        }
+                        addToggle("🏆 40종 도전과제 & 항해 일지 알림", "도전과제 실시간 달성 토스트 알림 및 항해 일지·성장 그래프 기록", config.achievementsEnabled) {
+                            config.achievementsEnabled = it
+                        }
+                        addToggle("🌟 신대항해 샌드박스 도구", "자금 지원·함대 수리·항해사 훈련 부스트 도구 활성화 (🏆 일지·모드)", config.sandboxToolsEnabled) {
+                            config.sandboxToolsEnabled = it
+                        }
+                    }
+
+                    3 -> {
+                        addSection("화면 방향 & 패드 스타일")
+                        addToggle("세로 한손 플레이 모드 (Portrait)", "상단 4:3 게임 화면 + 하단 한손 조작 컨트롤러 배치", config.portraitMode) {
+                            config.portraitMode = it
+                        }
+                        addSliderCard("가상 패드 투명도", config.padAlphaPct, 35, 100, "%") {
+                            config.padAlphaPct = it
+                            onConfigChanged()
+                        }
+                        addToggle("앱 시작 시 실행 모드 선택 창 표시", "리마스터 / 패자확장 / 원본+편의 모드를 시작할 때 선택", config.askModeOnLaunch) {
+                            config.askModeOnLaunch = it
+                        }
+                    }
+                }
+            }
+
+            pRemaster.setOnClickListener {
+                config.applyRemasterPreset()
+                refreshSubtitle()
+                onConfigChanged()
+                renderCurrentTab()
+                Toast.makeText(activity, "✨ 리마스터 추천 프리셋 적용 완료", Toast.LENGTH_SHORT).show()
+            }
+            pConqueror.setOnClickListener {
+                config.applyConquerorFullPreset()
+                refreshSubtitle()
+                onConfigChanged()
+                renderCurrentTab()
+                Toast.makeText(activity, "⚔ 패자 확장판 프리셋 적용 완료", Toast.LENGTH_SHORT).show()
+            }
+            pClassic.setOnClickListener {
+                config.applyClassicQolPreset()
+                refreshSubtitle()
+                onConfigChanged()
+                renderCurrentTab()
+                Toast.makeText(activity, "🏛 원본 + 편의성 프리셋 적용 완료", Toast.LENGTH_SHORT).show()
+            }
+            pOriginal.setOnClickListener {
+                config.applyPureOriginalPreset()
+                refreshSubtitle()
+                onConfigChanged()
+                renderCurrentTab()
+                Toast.makeText(activity, "📼 순정 원작 프리셋 (All OFF) 적용 완료", Toast.LENGTH_SHORT).show()
+            }
+
+            renderCurrentTab()
+        }
     }
 }

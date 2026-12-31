@@ -188,6 +188,14 @@ class MainActivity : Activity() {
     private val remasterPollRunnable = object : Runnable {
         override fun run() {
             if (running.get() && !paused.get()) {
+                val ingameAction = NativeBridge.nativeConsumeIngameMenuAction()
+                when (ingameAction) {
+                    1 -> openDiscoveryJournal()
+                    2 -> openStrategyHub()
+                    3 -> openChronicleAndMods()
+                    4 -> openRemasterSettings()
+                }
+
                 val statusMsg = NativeBridge.nativeConsumeAutoSailStatus()
                 if (statusMsg.isNotEmpty()) {
                     val display = when {
@@ -446,6 +454,7 @@ class MainActivity : Activity() {
             remasterConfig.difficultyMode,
             modDir
         )
+        NativeBridge.nativeSetIngameMenuFlags(remasterConfig.computeIngameMenuMask())
     }
 
     private fun applyRemasterConfig() {
@@ -1902,20 +1911,31 @@ class MainActivity : Activity() {
             Toast.makeText(this, "게임 폴더를 찾지 못했습니다", Toast.LENGTH_SHORT).show()
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("🌊 운하 지형 적용 (게임 재시작)")
-            .setMessage("World_Canal.dat 지형을 반영하기 위해 게임 엔진을 재시작합니다.\n진행 중인 데이터는 먼저 게임 내 저장(세이브 슬롯) 후 재시작하시는 것을 권장합니다.")
-            .setPositiveButton("지금 재시작") { _, _ ->
-                pushPhase4NativeConfig()
-                startGame(dir)
-                Toast.makeText(
-                    this,
-                    if (remasterConfig.isCanalActive()) "🌊 수에즈·파나마 운하 지형으로 시작했습니다!" else "⚓ 원작 해로 지형으로 시작했습니다",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-            .setNegativeButton("나중에", null)
-            .show()
+        Dk4Theme.showDialog(
+            activity = this,
+            title = "🌊 운하 지형 적용 (게임 재시작)",
+            subtitle = "World_Canal.dat 지형 변경 반영",
+            useMaxHeight = false,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("나중에", Dk4Theme.BtnStyle.SECONDARY, dismissAfter = true),
+                Dk4Theme.DialogFooterBtn("지금 재시작", Dk4Theme.BtnStyle.GOLD, dismissAfter = true) {
+                    pushPhase4NativeConfig()
+                    startGame(dir)
+                    Toast.makeText(
+                        this,
+                        if (remasterConfig.isCanalActive()) "🌊 수에즈·파나마 운하 지형으로 시작했습니다!" else "⚓ 원작 해로 지형으로 시작했습니다",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            ),
+            onDismiss = { hideSystemUi() }
+        ) { body, _, _, _ ->
+            body.addView(Dk4Theme.makeBodyText(
+                this,
+                "World_Canal.dat 지형을 반영하기 위해 게임 엔진을 재시작합니다.\n진행 중인 데이터는 먼저 게임 내 저장(세이브 슬롯) 후 재시작하시는 것을 권장합니다.",
+                Dk4Theme.TEXT_PRIMARY, 12.5f
+            ))
+        }
     }
 
     private fun openDiscoveryJournal() {
@@ -2175,76 +2195,75 @@ class MainActivity : Activity() {
 
     private fun showAudioDialog() {
         releaseAllInputs()
-        val d = resources.displayMetrics.density
-        val pad = (16 * d).toInt()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-        }
+        fun dp(v: Int) = Dk4Theme.dp(this, v)
 
-        val bgmLabel = TextView(this).apply {
-            text = "배경음악 (BGM): ${if (bgmMuted) "음소거" else "$bgmVolumePct%"}"
-            textSize = 14f
-        }
-        val bgmBar = SeekBar(this).apply {
-            max = 100
-            progress = bgmVolumePct
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    bgmVolumePct = value
-                    bgmMuted = (value == 0)
-                    bgmLabel.text = "배경음악 (BGM): ${if (bgmMuted) "음소거" else "$bgmVolumePct%"}"
+        Dk4Theme.showDialog(
+            activity = this,
+            title = "🔊 음량 설정",
+            subtitle = "배경음악(BGM) 및 효과음(SFX) 개별 조절",
+            useMaxHeight = false,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn(
+                    if (bgmMuted && sfxVolumePct == 0) "음소거 해제" else "전체 음소거",
+                    Dk4Theme.BtnStyle.SECONDARY,
+                    dismissAfter = true
+                ) {
+                    if (bgmMuted && sfxVolumePct == 0) {
+                        bgmMuted = false
+                        if (bgmVolumePct == 0) bgmVolumePct = 80
+                        sfxVolumePct = 100
+                    } else {
+                        bgmMuted = true
+                        sfxVolumePct = 0
+                    }
                     applyAudioVolumes()
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) { saveAudioPrefs() }
-            })
-        }
-
-        val sfxLabel = TextView(this).apply {
-            text = "효과음 (SFX): $sfxVolumePct%"
-            textSize = 14f
-            setPadding(0, (12 * d).toInt(), 0, 0)
-        }
-        val sfxBar = SeekBar(this).apply {
-            max = 100
-            progress = sfxVolumePct
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    sfxVolumePct = value
-                    sfxLabel.text = "효과음 (SFX): $sfxVolumePct%"
-                    applyAudioVolumes()
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) { saveAudioPrefs() }
-            })
-        }
-
-        box.addView(bgmLabel)
-        box.addView(bgmBar)
-        box.addView(sfxLabel)
-        box.addView(sfxBar)
-
-        AlertDialog.Builder(this)
-            .setTitle("음량 설정")
-            .setView(box)
-            .setNeutralButton(if (bgmMuted && sfxVolumePct == 0) "음소거 해제" else "전체 음소거") { _, _ ->
-                if (bgmMuted && sfxVolumePct == 0) {
-                    bgmMuted = false
-                    if (bgmVolumePct == 0) bgmVolumePct = 80
-                    sfxVolumePct = 100
-                } else {
-                    bgmMuted = true
-                    sfxVolumePct = 0
-                }
-                applyAudioVolumes()
-                saveAudioPrefs()
+                    saveAudioPrefs()
+                },
+                Dk4Theme.DialogFooterBtn("닫기", Dk4Theme.BtnStyle.GOLD, dismissAfter = true) { saveAudioPrefs() }
+            ),
+            onDismiss = { hideSystemUi() }
+        ) { body, _, _, _ ->
+            val bgmCard = Dk4Theme.makeCard(this, Dk4Theme.BG_CARD, Dk4Theme.BORDER_BRASS_DIM, 11, 9)
+            val bgmLabel = Dk4Theme.makeTitleText(this, "배경음악 (BGM): ${if (bgmMuted) "음소거" else "$bgmVolumePct%"}", Dk4Theme.TEXT_GOLD, 12.5f)
+            val bgmBar = SeekBar(this).apply {
+                max = 100
+                progress = bgmVolumePct
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                        if (!fromUser) return
+                        bgmVolumePct = value
+                        bgmMuted = (value == 0)
+                        bgmLabel.text = "배경음악 (BGM): ${if (bgmMuted) "음소거" else "$bgmVolumePct%"}"
+                        applyAudioVolumes()
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) { saveAudioPrefs() }
+                })
             }
-            .setPositiveButton("닫기") { _, _ -> saveAudioPrefs() }
-            .setOnDismissListener { hideSystemUi() }
-            .show()
+            bgmCard.addView(bgmLabel)
+            bgmCard.addView(bgmBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+            body.addView(bgmCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(7) })
+
+            val sfxCard = Dk4Theme.makeCard(this, Dk4Theme.BG_CARD, Dk4Theme.BORDER_BRASS_DIM, 11, 9)
+            val sfxLabel = Dk4Theme.makeTitleText(this, "효과음 (SFX): $sfxVolumePct%", Dk4Theme.TEXT_GOLD, 12.5f)
+            val sfxBar = SeekBar(this).apply {
+                max = 100
+                progress = sfxVolumePct
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                        if (!fromUser) return
+                        sfxVolumePct = value
+                        sfxLabel.text = "효과음 (SFX): $sfxVolumePct%"
+                        applyAudioVolumes()
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) { saveAudioPrefs() }
+                })
+            }
+            sfxCard.addView(sfxLabel)
+            sfxCard.addView(sfxBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+            body.addView(sfxCard)
+        }
     }
 
     private fun saveAudioPrefs() {
@@ -2322,114 +2341,97 @@ class MainActivity : Activity() {
             return
         }
         releaseAllInputs()
-        val d = resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        fun dp(v: Int) = Dk4Theme.dp(this, v)
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(6))
-        }
+        Dk4Theme.showDialog(
+            activity = this,
+            title = "💾 세이브 슬롯 · 백업 관리",
+            subtitle = "인스턴트 상태 저장/불러오기 · 입항 자동 링 · ZIP 백업",
+            useMaxHeight = true,
+            footerButtons = listOf(
+                Dk4Theme.DialogFooterBtn("닫기", Dk4Theme.BtnStyle.GOLD, dismissAfter = true)
+            ),
+            onDismiss = { hideSystemUi() }
+        ) { body, _, _, dismiss ->
 
-        var dialog: AlertDialog? = null
-
-        fun addSectionTitle(text: String) {
-            root.addView(TextView(this).apply {
-                this.text = text
-                textSize = 12f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(0xFF1A4C6E.toInt())
-                setPadding(0, dp(8), 0, dp(3))
-            })
-        }
-
-        fun addSlotRow(title: String, fileKey: String, allowSave: Boolean) {
-            val f = slotFile(fileKey)
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(3), 0, dp(3))
-            }
-            val infoCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            infoCol.addView(TextView(this).apply { text = title; textSize = 13.5f })
-            infoCol.addView(TextView(this).apply {
-                text = formatSlotInfo(f)
-                textSize = 11f
-                setTextColor(0xFF777777.toInt())
-            })
-            row.addView(infoCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-            if (allowSave) {
-                row.addView(Button(this).apply {
-                    text = "저장"
-                    textSize = 11.5f
-                    setOnClickListener {
-                        dialog?.dismiss()
-                        performSaveState(f, title)
-                    }
-                })
-            }
-            row.addView(Button(this).apply {
-                text = "불러오기"
-                textSize = 11.5f
-                isEnabled = f.isFile && f.length() > 0L
-                setOnClickListener {
-                    dialog?.dismiss()
-                    performLoadState(f, title)
+            fun addSlotRow(title: String, fileKey: String, allowSave: Boolean) {
+                val f = slotFile(fileKey)
+                val hasData = f.isFile && f.length() > 0L
+                val card = Dk4Theme.makeCard(
+                    this,
+                    if (hasData) Dk4Theme.BG_CARD_NAVY else Dk4Theme.BG_CARD_ALT,
+                    if (hasData) Dk4Theme.BORDER_NAVY else Dk4Theme.BORDER_BRASS_DIM,
+                    11, 7
+                )
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                 }
-            })
-            root.addView(row)
-        }
+                val infoCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                infoCol.addView(Dk4Theme.makeTitleText(this, title, if (hasData) Dk4Theme.TEXT_GOLD else Dk4Theme.TEXT_PRIMARY, 12.5f))
+                infoCol.addView(Dk4Theme.makeBodyText(this, formatSlotInfo(f), Dk4Theme.TEXT_MUTED, 10.5f).apply {
+                    setPadding(0, dp(2), 0, 0)
+                })
+                row.addView(infoCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
 
-        addSectionTitle("💾 수동 · 백그라운드 슬롯")
-        addSlotRow("자동 저장 (앱 전환)", "auto", allowSave = false)
-        addSlotRow("슬롯 1 (빠른저장)", "slot1", allowSave = true)
-        addSlotRow("슬롯 2", "slot2", allowSave = true)
-        addSlotRow("슬롯 3", "slot3", allowSave = true)
-
-        addSectionTitle("⚓ 항구 입항 자동저장 (최근 3회 순환)")
-        for (i in 1..3) {
-            val pname = prefs.getString("auto_port_name_$i", "") ?: ""
-            val label = if (pname.isNotEmpty()) "입항 #$i — $pname" else "입항 자동 #$i"
-            addSlotRow(label, "auto_port_$i", allowSave = false)
-        }
-
-        addSectionTitle("📦 세이브 ZIP 백업 · 복원 (기기 이전/보관)")
-        val backupRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        val exportBtn = Button(this).apply {
-            text = "📤 ZIP 내보내기"
-            isAllCaps = false
-            textSize = 12f
-            setOnClickListener {
-                dialog?.dismiss()
-                launchExportBackup()
+                if (allowSave) {
+                    row.addView(
+                        Dk4Theme.makeButton(this, "저장", Dk4Theme.BtnStyle.EMERALD, 11f, 10, 6) {
+                            dismiss()
+                            performSaveState(f, title)
+                        },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(5) }
+                    )
+                }
+                val loadBtn = Dk4Theme.makeButton(this, "불러오기", Dk4Theme.BtnStyle.PRIMARY, 11f, 10, 6) {
+                    if (hasData) {
+                        dismiss()
+                        performLoadState(f, title)
+                    }
+                }.apply { alpha = if (hasData) 1f else 0.4f }
+                row.addView(loadBtn)
+                card.addView(row)
+                body.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(5) })
             }
-        }
-        val importBtn = Button(this).apply {
-            text = "📥 ZIP 복원"
-            isAllCaps = false
-            textSize = 12f
-            setOnClickListener {
-                dialog?.dismiss()
-                launchImportBackup()
-            }
-        }
-        backupRow.addView(exportBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
-        backupRow.addView(importBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(backupRow)
 
-        val scroll = ScrollView(this).apply { addView(root) }
-        dialog = AlertDialog.Builder(this)
-            .setTitle("세이브 슬롯 · 백업 관리")
-            .setView(scroll)
-            .setNegativeButton("닫기", null)
-            .setOnDismissListener { hideSystemUi() }
-            .create()
-        dialog.show()
+            body.addView(Dk4Theme.makeSectionHeader(this, "💾 수동 · 백그라운드 슬롯", 2))
+            addSlotRow("자동 저장 (앱 전환)", "auto", allowSave = false)
+            addSlotRow("슬롯 1 (빠른저장)", "slot1", allowSave = true)
+            addSlotRow("슬롯 2", "slot2", allowSave = true)
+            addSlotRow("슬롯 3", "slot3", allowSave = true)
+
+            body.addView(Dk4Theme.makeSectionHeader(this, "⚓ 항구 입항 자동저장 (최근 3회 순환)", 6))
+            for (i in 1..3) {
+                val pname = prefs.getString("auto_port_name_$i", "") ?: ""
+                val label = if (pname.isNotEmpty()) "입항 #$i — $pname" else "입항 자동 #$i"
+                addSlotRow(label, "auto_port_$i", allowSave = false)
+            }
+
+            body.addView(Dk4Theme.makeSectionHeader(this, "📦 세이브 ZIP 백업 · 복원 (기기 이전/보관)", 6))
+            val backupRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            backupRow.addView(
+                Dk4Theme.makeButton(this, "📤 ZIP 내보내기", Dk4Theme.BtnStyle.GOLD, 11.5f, 10, 8) {
+                    dismiss()
+                    launchExportBackup()
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
+            )
+            backupRow.addView(
+                Dk4Theme.makeButton(this, "📥 ZIP 복원", Dk4Theme.BtnStyle.PRIMARY, 11.5f, 10, 8) {
+                    dismiss()
+                    launchImportBackup()
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            body.addView(backupRow)
+        }
     }
 
     private fun performSaveState(target: File, label: String, silent: Boolean = false) {

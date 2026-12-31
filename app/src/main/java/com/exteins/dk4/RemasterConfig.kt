@@ -103,6 +103,7 @@ class RemasterConfig(private val context: Context) {
     var hdAssetPackEnabled: Boolean = true
     var achievementsEnabled: Boolean = true
     var sandboxToolsEnabled: Boolean = false
+    var ingameMenuIntegrationEnabled: Boolean = true
 
     // Controls & Display
     var padAlphaPct: Int = 100
@@ -110,6 +111,17 @@ class RemasterConfig(private val context: Context) {
 
     fun isCanalActive(): Boolean =
         canalMode == CANAL_IMMEDIATE || (canalMode == CANAL_CONDITIONAL && canalUnlockedByGold)
+
+    /** Bitmask passed to native C++ F3(정보) / F5(기능) menu injection hooks (0 when OFF). */
+    fun computeIngameMenuMask(): Int {
+        if (!ingameMenuIntegrationEnabled) return 0
+        var mask = 0
+        if (extendedDiscoveryEnabled) mask = mask or 1 // F3: 대발견물 도감
+        if (strategyHubEnabled) mask = mask or 2       // F3: 전략 본부
+        if (achievementsEnabled) mask = mask or 4      // F3: 항해 일지
+        mask = mask or 8                               // F5: 리마스터 설정
+        return mask
+    }
 
     init {
         load()
@@ -156,6 +168,7 @@ class RemasterConfig(private val context: Context) {
         hdAssetPackEnabled = p.getBoolean("hd_asset_pack_enabled", true)
         achievementsEnabled = p.getBoolean("achievements_enabled", true)
         sandboxToolsEnabled = p.getBoolean("sandbox_tools_enabled", false)
+        ingameMenuIntegrationEnabled = p.getBoolean("ingame_menu_integration_enabled", true)
 
         padAlphaPct = p.getInt("pad_alpha_pct", 100).coerceIn(35, 100)
         portraitMode = p.getBoolean("portrait_mode", false)
@@ -192,12 +205,13 @@ class RemasterConfig(private val context: Context) {
             .putBoolean("hd_asset_pack_enabled", hdAssetPackEnabled)
             .putBoolean("achievements_enabled", achievementsEnabled)
             .putBoolean("sandbox_tools_enabled", sandboxToolsEnabled)
+            .putBoolean("ingame_menu_integration_enabled", ingameMenuIntegrationEnabled)
             .putInt("pad_alpha_pct", padAlphaPct)
             .putBoolean("portrait_mode", portraitMode)
             .apply()
     }
 
-    /** ✨ Full Remaster Mode (Balanced): Visual/Audio + 210+ Discovery + Strategy Hub + Battle HUD + Achievements; classic game rules. */
+    /** ✨ Full Remaster Mode (Balanced): Visual/Audio + 210+ Discovery + Strategy Hub + Battle HUD + In-Game Menu Integration + Achievements. */
     fun applyRemasterPreset() {
         activeModePreset = MODE_REMASTER
         shaderMode = SHADER_CAS_SHARP
@@ -223,6 +237,7 @@ class RemasterConfig(private val context: Context) {
         hdAssetPackEnabled = true
         achievementsEnabled = true
         sandboxToolsEnabled = false
+        ingameMenuIntegrationEnabled = true
         save()
     }
 
@@ -262,6 +277,7 @@ class RemasterConfig(private val context: Context) {
         hdAssetPackEnabled = false
         achievementsEnabled = true
         sandboxToolsEnabled = false
+        ingameMenuIntegrationEnabled = false
         save()
     }
 
@@ -292,6 +308,7 @@ class RemasterConfig(private val context: Context) {
         hdAssetPackEnabled = false
         achievementsEnabled = false
         sandboxToolsEnabled = false
+        ingameMenuIntegrationEnabled = false
         save()
     }
 }
