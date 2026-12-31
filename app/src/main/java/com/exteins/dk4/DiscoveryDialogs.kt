@@ -293,7 +293,7 @@ object DiscoveryDialogs {
             }
         }
 
-        renderAll = {
+        renderAll = render@{
             val total = engine.totalCount().coerceAtLeast(1)
             val found = engine.discoveredCount()
             val pct = ((found * 100.0) / total).roundToInt()
@@ -443,7 +443,7 @@ object DiscoveryDialogs {
                     gravity = Gravity.CENTER
                     setPadding(dp(12), dp(28), dp(12), dp(28))
                 })
-                return@renderAll
+                return@render
             }
 
             for (item in shown) {
