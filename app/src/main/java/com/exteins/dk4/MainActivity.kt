@@ -34,6 +34,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipInputStream
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -43,6 +44,7 @@ class MainActivity : Activity() {
         private const val REQ_PICK_FOLDER = 1001
         private const val REQ_EXPORT_BACKUP = 1002
         private const val REQ_IMPORT_BACKUP = 1003
+        private const val REQ_IMPORT_HD_PACK = 1004
         private const val PREFS_NAME = "dk4_prefs"
         private const val LONG_PRESS_MS = 420L
 
@@ -96,10 +98,12 @@ class MainActivity : Activity() {
     private lateinit var drawerTouchModeBtn: TextView
     private lateinit var drawerSpeedBtn: TextView
     private lateinit var drawerStrategyBtn: TextView
+    private lateinit var drawerChronicleBtn: TextView
 
     private lateinit var gamepadMapper: GamepadMapper
     private lateinit var remasterConfig: RemasterConfig
     private lateinit var discoveryEngine: DiscoveryEngine
+    private lateinit var chronicleEngine: ChronicleEngine
     private val ambientAudio = AmbientAudioEngine()
 
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -277,6 +281,20 @@ class MainActivity : Activity() {
                     }
                 }
 
+                // 1d) Phase 4: Voyage Chronicle & 40 Achievements Live Check
+                if (this@MainActivity::chronicleEngine.isInitialized && scene.isNotEmpty() && scene != "boot") {
+                    val newlyUnlocked = chronicleEngine.onStatusUpdate(statusObj, discoveryEngine, remasterConfig)
+                    if (newlyUnlocked.isNotEmpty() && remasterConfig.achievementsEnabled) {
+                        val first = newlyUnlocked.first()
+                        val extra = if (newlyUnlocked.size > 1) " 외 ${newlyUnlocked.size - 1}건" else ""
+                        Toast.makeText(
+                            this@MainActivity,
+                            "🏆 도전과제 달성! ${first.icon} ${first.title}$extra — ${first.desc}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+
                 lastScene = scene
 
                 // 2) Battle Auto-Slowdown & Contextual Action Bar
@@ -322,6 +340,7 @@ class MainActivity : Activity() {
         gamepadMapper = GamepadMapper(this)
         remasterConfig = RemasterConfig(this)
         discoveryEngine = DiscoveryEngine(this)
+        chronicleEngine = ChronicleEngine(this)
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         stickKeyboardMode = prefs.getBoolean("stick_keyboard_mode", true)
@@ -416,6 +435,19 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun pushPhase4NativeConfig() {
+        val modDir = if (remasterConfig.hdAssetPackEnabled) {
+            File(filesDir, "hd_pack").absolutePath
+        } else {
+            ""
+        }
+        NativeBridge.nativeSetPhase4Config(
+            remasterConfig.isCanalActive(),
+            remasterConfig.difficultyMode,
+            modDir
+        )
+    }
+
     private fun applyRemasterConfig() {
         // 1) GPU Shader & Post-Processing
         if (this::gameGlView.isInitialized) {
@@ -437,7 +469,8 @@ class MainActivity : Activity() {
             } catch (_: Exception) {}
         }
 
-        // 4) Auto-Sail Trim, Guide Button, Trade Banner, Contextual Bar, Cockpit HUD
+        // 4) Auto-Sail Trim, Phase 4 Native Config, Guide Button, Trade Banner, Contextual Bar, Cockpit HUD
+        pushPhase4NativeConfig()
         if (running.get()) {
             NativeBridge.nativeSetAutoSailTrim(remasterConfig.autoSailTrimEnabled)
         }
@@ -1695,16 +1728,30 @@ class MainActivity : Activity() {
 
         drawerStrategyBtn = MobilePadUi.makePadButton(
             this,
-            label = "⚔ 전략 본부",
+            label = "⚔ 전략본부",
             bgColor = 0xDD1E2F4A.toInt(),
             pressedColor = 0xEE35588A.toInt(),
             strokeColor = 0xFF7AC8F0.toInt(),
-            textSizeSp = 9.5f,
-            minWidthDp = 106,
+            textSizeSp = 9.0f,
+            minWidthDp = 50,
             minHeightDp = 26,
-            padHDp = 3,
+            padHDp = 2,
             padVDp = 2,
             onClick = { openStrategyHub() }
+        )
+
+        drawerChronicleBtn = MobilePadUi.makePadButton(
+            this,
+            label = "🏆 일지·모드",
+            bgColor = 0xDD2E2046.toInt(),
+            pressedColor = 0xEE4A3270.toInt(),
+            strokeColor = 0xFFE6C870.toInt(),
+            textSizeSp = 9.0f,
+            minWidthDp = 50,
+            minHeightDp = 26,
+            padHDp = 2,
+            padVDp = 2,
+            onClick = { openChronicleAndMods() }
         )
 
         drawerPadToggleBtn = makeItem(if (padVisible) "패드ON" else "패드OFF") { setPadVisible(!padVisible) }
@@ -1754,12 +1801,7 @@ class MainActivity : Activity() {
                 bottomMargin = dp(3)
             }
         )
-        drawerDropdown.addView(
-            drawerStrategyBtn,
-            LinearLayout.LayoutParams(dp(106), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(3)
-            }
-        )
+        addMenuRow(drawerStrategyBtn, drawerChronicleBtn)
         addMenuRow(drawerPadToggleBtn, drawerSpeedBtn)
         addMenuRow(worldDashBtn, discoveryBtn)
         addMenuRow(drawerTouchModeBtn, drawerPadLayoutBtn)
@@ -1823,6 +1865,57 @@ class MainActivity : Activity() {
         setDrawerExpanded(false)
         releaseAllInputs()
         StrategyDialogs.showStrategyHubDialog(this, remasterConfig, initialTab) { hideSystemUi() }
+    }
+
+    private fun openChronicleAndMods() {
+        setDrawerExpanded(false)
+        releaseAllInputs()
+        Phase4Dialogs.showChronicleAndModsDialog(
+            activity = this,
+            config = remasterConfig,
+            chronicle = chronicleEngine,
+            discoveryEngine = discoveryEngine,
+            onConfigChanged = ::applyRemasterConfig,
+            onImportHdPack = ::openHdPackZipPicker,
+            onClearHdPack = {
+                File(filesDir, "hd_pack").deleteRecursively()
+                applyRemasterConfig()
+                Toast.makeText(this, "외부 HD/OST 리소스 팩을 초기화했습니다", Toast.LENGTH_SHORT).show()
+            },
+            onRestartForCanal = ::restartGameForCanal,
+            onDismiss = { hideSystemUi() }
+        )
+    }
+
+    private fun openHdPackZipPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/octet-stream", "*/*"))
+        }
+        startActivityForResult(intent, REQ_IMPORT_HD_PACK)
+    }
+
+    private fun restartGameForCanal() {
+        val dir = gameDir ?: File(filesDir, "dh4pk")
+        if (findExeInDir(dir) == null) {
+            Toast.makeText(this, "게임 폴더를 찾지 못했습니다", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🌊 운하 지형 적용 (게임 재시작)")
+            .setMessage("World_Canal.dat 지형을 반영하기 위해 게임 엔진을 재시작합니다.\n진행 중인 데이터는 먼저 게임 내 저장(세이브 슬롯) 후 재시작하시는 것을 권장합니다.")
+            .setPositiveButton("지금 재시작") { _, _ ->
+                pushPhase4NativeConfig()
+                startGame(dir)
+                Toast.makeText(
+                    this,
+                    if (remasterConfig.isCanalActive()) "🌊 수에즈·파나마 운하 지형으로 시작했습니다!" else "⚓ 원작 해로 지형으로 시작했습니다",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            .setNegativeButton("나중에", null)
+            .show()
     }
 
     private fun openDiscoveryJournal() {
@@ -2554,6 +2647,7 @@ class MainActivity : Activity() {
                     try {
                         val stats = SaveBackupManager.importBackupZip(this, uri)
                         discoveryEngine.loadProgress()
+                        chronicleEngine.load()
                         runOnUiThread {
                             Toast.makeText(
                                 this,
@@ -2568,7 +2662,73 @@ class MainActivity : Activity() {
                     }
                 }.start()
             }
+            REQ_IMPORT_HD_PACK -> {
+                Toast.makeText(this, "HD 리소스 · 커스텀 OST 팩 ZIP 적용 중...", Toast.LENGTH_SHORT).show()
+                Thread {
+                    try {
+                        val imported = importHdPackZip(uri)
+                        runOnUiThread {
+                            if (imported > 0) {
+                                remasterConfig.hdAssetPackEnabled = true
+                                remasterConfig.save()
+                                applyRemasterConfig()
+                                Toast.makeText(
+                                    this,
+                                    "🎨 HD/OST 팩 적용 완료! (${imported}개 파일)\n그래픽·BGM 변경분은 다음 화면/트랙 전환부터 즉시 반영됩니다.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                Toast.makeText(this, "ZIP 안에서 적용 가능한 리소스 파일을 찾지 못했습니다", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "HD/OST 팩 적용 실패: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
         }
+    }
+
+    private fun importHdPackZip(zipUri: Uri): Int {
+        val packDir = File(filesDir, "hd_pack")
+        packDir.mkdirs()
+        val rootCanonical = packDir.canonicalPath + File.separator
+        var count = 0
+        contentResolver.openInputStream(zipUri)?.use { raw ->
+            ZipInputStream(raw).use { zis ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val norm = entry.name.replace('\\', '/').trimStart('/')
+                    if (norm.isEmpty() || norm.contains("..") || norm.startsWith("__MACOSX/")) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    val outFile = File(packDir, norm)
+                    if (!outFile.canonicalPath.startsWith(rootCanonical)) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                val r = zis.read(buf)
+                                if (r <= 0) break
+                                fos.write(buf, 0, r)
+                            }
+                        }
+                        count++
+                    }
+                    zis.closeEntry()
+                }
+            }
+        }
+        return count
     }
 
     private fun findExeInDir(dir: File): File? {
@@ -2617,6 +2777,9 @@ class MainActivity : Activity() {
         stopGameLoop()
         gameDir = dir
         statusLabel.visibility = View.GONE
+
+        // Apply Phase 4 VFS overrides (Canal map + HD pack + Difficulty) BEFORE loading DH4PK.exe
+        pushPhase4NativeConfig()
 
         val loaded = NativeBridge.nativeLoadGame(dir.absolutePath)
         if (!loaded) {
@@ -2714,9 +2877,26 @@ class MainActivity : Activity() {
     private fun playBgmTrack(track: Int) {
         if (track == currentBgmTrack && mediaPlayer?.isPlaying == true) return
         val dir = gameDir ?: return
-        val bgmDir = File(dir, "bgm")
-        val targetName = String.format("Track%02d.mp3", track)
-        val file = bgmDir.listFiles()?.firstOrNull { it.name.equals(targetName, ignoreCase = true) } ?: return
+        val trackPrefix = String.format(Locale.US, "Track%02d", track)
+        val candidates = listOf("$trackPrefix.mp3", "$trackPrefix.ogg", "$trackPrefix.wav")
+
+        // Check external HD/OST override pack first when enabled
+        var file: File? = null
+        if (remasterConfig.hdAssetPackEnabled) {
+            val modBgmDir = File(filesDir, "hd_pack/bgm")
+            if (modBgmDir.isDirectory) {
+                val files = modBgmDir.listFiles()
+                file = candidates.firstNotNullOfOrNull { cand ->
+                    files?.firstOrNull { it.name.equals(cand, ignoreCase = true) }
+                }
+            }
+        }
+        if (file == null) {
+            val bgmDir = File(dir, "bgm")
+            val targetName = "$trackPrefix.mp3"
+            file = bgmDir.listFiles()?.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
+        }
+        if (file == null) return
 
         val oldPlayer = mediaPlayer
         mediaPlayer = null
@@ -2928,6 +3108,7 @@ class MainActivity : Activity() {
             Dk4Action.WORLD_DASHBOARD -> if (down) openWorldDashboard()
             Dk4Action.DISCOVERY_JOURNAL -> if (down) openDiscoveryJournal()
             Dk4Action.STRATEGY_HUB -> if (down) openStrategyHub()
+            Dk4Action.CHRONICLE_MODS -> if (down) openChronicleAndMods()
             Dk4Action.TOGGLE_AUTO_SAIL_TRIM -> if (down) setAutoSailTrim(!remasterConfig.autoSailTrimEnabled)
             Dk4Action.MODAL_CONFIRM -> if (down) NativeBridge.nativeModalAction(1)
             Dk4Action.CYCLE_SPEED -> if (down) cycleSpeed()

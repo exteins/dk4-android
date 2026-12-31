@@ -89,6 +89,10 @@ object SaveBackupManager {
             if (discFile.isFile && discFile.length() > 0L) {
                 addFile("prefs/discovery_progress_v1.json", discFile)
             }
+            val chronFile = File(ctx.filesDir, "voyage_chronicle_v1.json")
+            if (chronFile.isFile && chronFile.length() > 0L) {
+                addFile("prefs/voyage_chronicle_v1.json", chronFile)
+            }
         }
 
         return BackupStats(gameSaves, saveStates, hasPrefs, totalBytes)
@@ -153,6 +157,10 @@ object SaveBackupManager {
                     }
                     norm == "prefs/discovery_progress_v1.json" -> {
                         target = File(ctx.filesDir, "discovery_progress_v1.json")
+                        expectedCanon = filesCanon
+                    }
+                    norm == "prefs/voyage_chronicle_v1.json" -> {
+                        target = File(ctx.filesDir, "voyage_chronicle_v1.json")
                         expectedCanon = filesCanon
                     }
                     else -> {

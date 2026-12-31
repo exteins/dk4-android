@@ -17,6 +17,17 @@ class RemasterConfig(private val context: Context) {
         const val MODE_CLASSIC_QOL = 1
         const val MODE_PURE_ORIGINAL = 2
         const val MODE_CUSTOM = 3
+        const val MODE_CONQUEROR_FULL = 4
+
+        // Phase 4 Canal Modes
+        const val CANAL_OFF = 0
+        const val CANAL_IMMEDIATE = 1
+        const val CANAL_CONDITIONAL = 2
+
+        // Phase 4 Difficulty / AI Modes
+        const val DIFF_CLASSIC = 0
+        const val DIFF_BALANCE = 1
+        const val DIFF_HARDCORE = 2
 
         // OpenGL ES GPU Upscaling Shader Modes
         const val SHADER_NEAREST = 0    // 원작 도트 (Sharp Nearest)
@@ -35,7 +46,20 @@ class RemasterConfig(private val context: Context) {
             MODE_REMASTER -> "리마스터 모드"
             MODE_CLASSIC_QOL -> "원본 + 편의성 모드"
             MODE_PURE_ORIGINAL -> "순정 원작 모드"
+            MODE_CONQUEROR_FULL -> "패자 확장판"
             else -> "사용자 맞춤 모드"
+        }
+
+        fun canalModeLabel(mode: Int): String = when (mode) {
+            CANAL_IMMEDIATE -> "즉시 개통 (ON)"
+            CANAL_CONDITIONAL -> "조건부 개통 (50만G)"
+            else -> "OFF (원작 해로)"
+        }
+
+        fun difficultyLabel(mode: Int): String = when (mode) {
+            DIFF_BALANCE -> "리마스터 밸런스"
+            DIFF_HARDCORE -> "패자 하드코어"
+            else -> "클래식 (원작)"
         }
     }
 
@@ -70,9 +94,22 @@ class RemasterConfig(private val context: Context) {
     var strategyHubEnabled: Boolean = true
     var tacticalBattleHudEnabled: Boolean = true
 
+    // Pillar 5: Phase 4 Mods, Canal, Balance, QoL Fixes, HD Pack, Chronicle & Sandbox
+    var canalMode: Int = CANAL_OFF
+    var canalUnlockedByGold: Boolean = false
+    var difficultyMode: Int = DIFF_CLASSIC
+    var figureheadSwapEnabled: Boolean = true
+    var allStarsModeEnabled: Boolean = false
+    var hdAssetPackEnabled: Boolean = true
+    var achievementsEnabled: Boolean = true
+    var sandboxToolsEnabled: Boolean = false
+
     // Controls & Display
     var padAlphaPct: Int = 100
     var portraitMode: Boolean = false
+
+    fun isCanalActive(): Boolean =
+        canalMode == CANAL_IMMEDIATE || (canalMode == CANAL_CONDITIONAL && canalUnlockedByGold)
 
     init {
         load()
@@ -81,9 +118,8 @@ class RemasterConfig(private val context: Context) {
     fun load() {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         askModeOnLaunch = p.getBoolean("ask_mode_on_launch", true)
-        activeModePreset = p.getInt("active_mode_preset", MODE_REMASTER).coerceIn(0, 3)
+        activeModePreset = p.getInt("active_mode_preset", MODE_REMASTER).coerceIn(0, 4)
 
-        // Migrate legacy crisp_pixel_mode if shader_mode wasn't set yet
         val defaultShader = if (p.contains("shader_mode")) {
             p.getInt("shader_mode", SHADER_CAS_SHARP)
         } else {
@@ -112,6 +148,15 @@ class RemasterConfig(private val context: Context) {
         strategyHubEnabled = p.getBoolean("strategy_hub_enabled", true)
         tacticalBattleHudEnabled = p.getBoolean("tactical_battle_hud_enabled", true)
 
+        canalMode = p.getInt("canal_mode", CANAL_OFF).coerceIn(0, 2)
+        canalUnlockedByGold = p.getBoolean("canal_unlocked_by_gold", false)
+        difficultyMode = p.getInt("difficulty_mode", DIFF_CLASSIC).coerceIn(0, 2)
+        figureheadSwapEnabled = p.getBoolean("figurehead_swap_enabled", true)
+        allStarsModeEnabled = p.getBoolean("all_stars_mode_enabled", false)
+        hdAssetPackEnabled = p.getBoolean("hd_asset_pack_enabled", true)
+        achievementsEnabled = p.getBoolean("achievements_enabled", true)
+        sandboxToolsEnabled = p.getBoolean("sandbox_tools_enabled", false)
+
         padAlphaPct = p.getInt("pad_alpha_pct", 100).coerceIn(35, 100)
         portraitMode = p.getBoolean("portrait_mode", false)
     }
@@ -139,12 +184,20 @@ class RemasterConfig(private val context: Context) {
             .putBoolean("discovery_coord_hint_enabled", discoveryCoordHintEnabled)
             .putBoolean("strategy_hub_enabled", strategyHubEnabled)
             .putBoolean("tactical_battle_hud_enabled", tacticalBattleHudEnabled)
+            .putInt("canal_mode", canalMode)
+            .putBoolean("canal_unlocked_by_gold", canalUnlockedByGold)
+            .putInt("difficulty_mode", difficultyMode)
+            .putBoolean("figurehead_swap_enabled", figureheadSwapEnabled)
+            .putBoolean("all_stars_mode_enabled", allStarsModeEnabled)
+            .putBoolean("hd_asset_pack_enabled", hdAssetPackEnabled)
+            .putBoolean("achievements_enabled", achievementsEnabled)
+            .putBoolean("sandbox_tools_enabled", sandboxToolsEnabled)
             .putInt("pad_alpha_pct", padAlphaPct)
             .putBoolean("portrait_mode", portraitMode)
             .apply()
     }
 
-    /** ✨ Full Remaster Mode: GPU shader + vivid tone + atmosphere + ambient audio + 210+ discovery + strategy hub + tactical battle HUD. */
+    /** ✨ Full Remaster Mode (Balanced): Visual/Audio + 210+ Discovery + Strategy Hub + Battle HUD + Achievements; classic game rules. */
     fun applyRemasterPreset() {
         activeModePreset = MODE_REMASTER
         shaderMode = SHADER_CAS_SHARP
@@ -163,6 +216,23 @@ class RemasterConfig(private val context: Context) {
         extendedDiscoveryEnabled = true
         strategyHubEnabled = true
         tacticalBattleHudEnabled = true
+        canalMode = CANAL_OFF
+        difficultyMode = DIFF_CLASSIC
+        figureheadSwapEnabled = true
+        allStarsModeEnabled = false
+        hdAssetPackEnabled = true
+        achievementsEnabled = true
+        sandboxToolsEnabled = false
+        save()
+    }
+
+    /** ⚔ Conqueror Full Edition: Everything ON + Canal + Remaster Balance AI + All-Stars! */
+    fun applyConquerorFullPreset() {
+        applyRemasterPreset()
+        activeModePreset = MODE_CONQUEROR_FULL
+        canalMode = CANAL_IMMEDIATE
+        difficultyMode = DIFF_BALANCE
+        allStarsModeEnabled = true
         save()
     }
 
@@ -185,6 +255,13 @@ class RemasterConfig(private val context: Context) {
         discoveryCoordHintEnabled = false
         strategyHubEnabled = true
         tacticalBattleHudEnabled = false
+        canalMode = CANAL_OFF
+        difficultyMode = DIFF_CLASSIC
+        figureheadSwapEnabled = true
+        allStarsModeEnabled = false
+        hdAssetPackEnabled = false
+        achievementsEnabled = true
+        sandboxToolsEnabled = false
         save()
     }
 
@@ -208,6 +285,13 @@ class RemasterConfig(private val context: Context) {
         discoveryCoordHintEnabled = false
         strategyHubEnabled = false
         tacticalBattleHudEnabled = false
+        canalMode = CANAL_OFF
+        difficultyMode = DIFF_CLASSIC
+        figureheadSwapEnabled = false
+        allStarsModeEnabled = false
+        hdAssetPackEnabled = false
+        achievementsEnabled = false
+        sandboxToolsEnabled = false
         save()
     }
 }

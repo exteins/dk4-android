@@ -263,16 +263,19 @@ object DiscoveryDialogs {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(4) })
 
-        // 5) Scrollable Entry List
+        // 5) Entry List inside single outer ScrollView (prevents clipping on landscape phones!)
         val listBox = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(2), dp(2), dp(2), dp(6))
+            setPadding(dp(2), dp(2), dp(2), dp(14))
         }
-        val listScroll = ScrollView(activity).apply { addView(listBox) }
-        root.addView(listScroll, LinearLayout.LayoutParams(
+        root.addView(listBox, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(220)
+            LinearLayout.LayoutParams.WRAP_CONTENT
         ))
+        val outerScroll = ScrollView(activity).apply {
+            isScrollbarFadingEnabled = false
+            addView(root)
+        }
 
         lateinit var renderAll: () -> Unit
 
@@ -564,7 +567,7 @@ object DiscoveryDialogs {
 
         AlertDialog.Builder(activity)
             .setTitle("🗿 대발견물 도감 · 주점 소문 (${engine.discoveredCount()}/${engine.totalCount()})")
-            .setView(root)
+            .setView(outerScroll)
             .setPositiveButton("닫기", null)
             .setOnDismissListener { onDismiss() }
             .show()

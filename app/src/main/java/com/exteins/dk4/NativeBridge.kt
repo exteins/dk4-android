@@ -56,4 +56,12 @@ object NativeBridge {
     external fun nativeGrantDiscoveryGold(goldDelta: Int): Boolean
     external fun nativeGetTradeRoutesJson(): String
     external fun nativeGetFleetCommandJson(): String
+
+    // v2.0.0 Phase 4: Canal, Difficulty, HD Pack, Figurehead Detach, All-Stars & Sandbox
+    external fun nativeSetPhase4Config(canalEnabled: Boolean, difficultyMode: Int, modOverrideDir: String)
+    external fun nativeHasCanalMap(): Boolean
+    external fun nativeUnlockConditionalCanal(costGold: Int): Boolean
+    external fun nativeDetachFigurehead(shipSlot: Int): Boolean
+    external fun nativeRecruitAllStarMate(charId: Int): Boolean
+    external fun nativeApplySandboxAction(action: Int, param: Int): Boolean
 }

@@ -290,6 +290,7 @@ bool Dk4Runner::loadGame(const std::string& game_dir, const std::string& exe_nam
 void Dk4Runner::stepFrame(uint32_t max_insns) {
     if (cpu_.faulted || env_.processExited()) return;
     tickRemasterMacro();
+    tickPhase4Modifiers();
     env_.empty_peek_count = 0;
     cpu_.run(max_insns);
     // Advance virtual clock scaled by speed_mult (1x / 2x / 4x)

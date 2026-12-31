@@ -158,6 +158,53 @@ void Win32Env::loadIniDefaults() {
     }
 }
 
+namespace {
+std::string resolveInRoot(const std::string& root, const std::string& rel, bool for_write) {
+    if (root.empty() || rel.empty()) return {};
+    std::string cur = root;
+    size_t start = 0;
+    while (start < rel.size()) {
+        size_t slash = rel.find('/', start);
+        std::string part = (slash == std::string::npos) ? rel.substr(start) : rel.substr(start, slash - start);
+        start = (slash == std::string::npos) ? rel.size() : slash + 1;
+        if (part.empty() || part == ".") continue;
+
+        std::string direct = cur + "/" + part;
+        struct stat st{};
+        if (stat(direct.c_str(), &st) == 0) {
+            cur = direct;
+            continue;
+        }
+        DIR* d = opendir(cur.c_str());
+        bool found = false;
+        if (d) {
+            std::string want = Win32Env::toLower(part);
+            while (struct dirent* ent = readdir(d)) {
+                if (Win32Env::toLower(ent->d_name) == want) {
+                    cur = cur + "/" + ent->d_name;
+                    found = true;
+                    break;
+                }
+            }
+            closedir(d);
+        }
+        if (!found) {
+            if (for_write) {
+                cur = cur + "/" + part;
+            } else {
+                return {};
+            }
+        }
+    }
+    return cur;
+}
+} // namespace
+
+bool Win32Env::hasCanalMap() const {
+    if (game_dir_.empty()) return false;
+    return !resolveInRoot(game_dir_, "World_Canal.dat", false).empty();
+}
+
 std::string Win32Env::resolveHostPath(const std::string& win_path, bool for_write) const {
     if (game_dir_.empty()) return {};
     std::string p = win_path;
@@ -179,44 +226,19 @@ std::string Win32Env::resolveHostPath(const std::string& win_path, bool for_writ
     // Prevent path traversal
     if (p.find("..") != std::string::npos) return {};
 
-    // Split into path components and resolve case-insensitively inside game_dir_
-    std::string cur = game_dir_;
-    size_t start = 0;
-    while (start < p.size()) {
-        size_t slash = p.find('/', start);
-        std::string part = (slash == std::string::npos) ? p.substr(start) : p.substr(start, slash - start);
-        start = (slash == std::string::npos) ? p.size() : slash + 1;
-        if (part.empty() || part == ".") continue;
-
-        std::string direct = cur + "/" + part;
-        struct stat st{};
-        if (stat(direct.c_str(), &st) == 0) {
-            cur = direct;
-            continue;
-        }
-        // Case-insensitive search in cur
-        DIR* d = opendir(cur.c_str());
-        bool found = false;
-        if (d) {
-            std::string want = toLower(part);
-            while (struct dirent* ent = readdir(d)) {
-                if (toLower(ent->d_name) == want) {
-                    cur = cur + "/" + ent->d_name;
-                    found = true;
-                    break;
-                }
-            }
-            closedir(d);
-        }
-        if (!found) {
-            if (for_write) {
-                cur = cur + "/" + part;
-            } else {
-                return {};
-            }
-        }
+    // Phase 4: Suez & Panama Canal Mode (World.dat -> World_Canal.dat)
+    if (!for_write && canal_enabled_ && toLower(p) == "world.dat") {
+        std::string canal = resolveInRoot(game_dir_, "World_Canal.dat", false);
+        if (!canal.empty()) return canal;
     }
-    return cur;
+
+    // Phase 4: External HD / Custom Resource Pack override directory (non-invasive read-only overlay)
+    if (!for_write && !mod_override_dir_.empty()) {
+        std::string ov = resolveInRoot(mod_override_dir_, p, false);
+        if (!ov.empty()) return ov;
+    }
+
+    return resolveInRoot(game_dir_, p, for_write);
 }
 
 bool Win32Env::loadMainExe(const std::string& exe_filename, std::string& out_error) {

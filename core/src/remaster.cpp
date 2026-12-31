@@ -1316,12 +1316,67 @@ std::string Dk4Runner::getGameStatusJson() const {
     }
 
     int boom_count = 0;
+    int discovered_cities = 0;
+    int player_share_cities = 0;
+    uint32_t sea_area_mask = 0;
     for (int c = 0; c < kCityCount; ++c) {
         uint32_t cl = kCityLiveBase + static_cast<uint32_t>(c) * kCityLiveStride;
+        if (mem_.read32(cl + 0x08u) & 0x02u) {
+            ++discovered_cities;
+            uint32_t cs = kCityStaticBase + static_cast<uint32_t>(c) * kCityStaticStride;
+            sea_area_mask |= (1u << regionToSeaArea(static_cast<int>(mem_.read8(cs + 0x25u))));
+        }
+        for (int s = 0; s < 3; ++s) {
+            int fid = static_cast<int>(mem_.read8(cl + 0x10u + static_cast<uint32_t>(s) * 2u));
+            int pct = static_cast<int>(mem_.read8(cl + 0x11u + static_cast<uint32_t>(s) * 2u));
+            if (fid == player_force_id && pct > 0) {
+                ++player_share_cities;
+                break;
+            }
+        }
         int b1 = static_cast<int>(mem_.read8(cl + 0x68u));
         int b2 = static_cast<int>(mem_.read8(cl + 0x6Au));
         if ((b1 >= 0 && b1 < kGoodCount) || (b2 >= 0 && b2 < kGoodCount)) {
             ++boom_count;
+        }
+    }
+
+    int main_ship_count = 0;
+    int regional_fleet_count = 0;
+    for (int f = 0; f < kFleetCount; ++f) {
+        uint32_t fb = kFleetArrBase + static_cast<uint32_t>(f) * kFleetStride;
+        int s_cnt = 0;
+        for (int s = 0; s < 5; ++s) {
+            int sid = static_cast<int>(mem_.read8(fb + 0x10u + static_cast<uint32_t>(s) * 8u));
+            if (sid >= 0 && sid < kShipCount) ++s_cnt;
+        }
+        if (f == protag_id) {
+            main_ship_count = s_cnt;
+        } else if (s_cnt > 0) {
+            int adm = static_cast<int>(mem_.read8(fb + 0x08u));
+            if (adm >= 0 && adm < 243 &&
+                static_cast<int>(mem_.read8(kCharLiveBase + static_cast<uint32_t>(adm) * kCharLiveStride + 0x08u)) == player_force_id) {
+                ++regional_fleet_count;
+            }
+        }
+    }
+
+    int recruited_mates = 0;
+    for (int id = 7; id <= 38; ++id) {
+        uint32_t cb = kCharLiveBase + static_cast<uint32_t>(id) * kCharLiveStride;
+        if (static_cast<int>(mem_.read8(cb + 0x08u)) == player_force_id &&
+            static_cast<int>(mem_.read8(cb + 0x09u)) != 6) {
+            ++recruited_mates;
+        }
+    }
+
+    int owned_items = 0;
+    int proof_count = 0;
+    for (int i = 0; i < kItemCount; ++i) {
+        uint32_t ib = kItemBase + static_cast<uint32_t>(i) * kItemStride;
+        if ((mem_.read8(ib + 0x34u) & 0x04u) != 0u) {
+            ++owned_items;
+            if (static_cast<int>(mem_.read8(ib + 0x23u)) == 8) ++proof_count;
         }
     }
 
@@ -1338,6 +1393,15 @@ std::string Dk4Runner::getGameStatusJson() const {
        << ",\"portName\":\"" << jsonEscape(readCityName(mem_, cur_port)) << "\""
        << ",\"gold\":" << player_gold
        << ",\"boomCount\":" << boom_count
+       << ",\"discCities\":" << discovered_cities
+       << ",\"shareCities\":" << player_share_cities
+       << ",\"seaMask\":" << sea_area_mask
+       << ",\"shipCount\":" << main_ship_count
+       << ",\"regFleets\":" << regional_fleet_count
+       << ",\"mates\":" << recruited_mates
+       << ",\"ownedItems\":" << owned_items
+       << ",\"proofs\":" << proof_count
+       << ",\"hasCanal\":" << (env_.hasCanalMap() ? "true" : "false")
        << ",\"obsStat\":" << best_obs
        << ",\"oceanSearchSeq\":" << ocean_search_seq_
        << ",\"lat10\":" << lat_x10
@@ -1740,10 +1804,17 @@ std::string Dk4Runner::getFleetCommandJson() const {
             int water = static_cast<int>(mem_.read16(sb + 0x3Au));
             int food = static_cast<int>(mem_.read16(sb + 0x3Cu));
             int fat = static_cast<int>(mem_.read16(sb + 0x42u));
+            int fig_idx = static_cast<int>(mem_.read8(sb + 0x47u));
+            std::string fig_name;
+            if (fig_idx >= 0 && fig_idx < 12) {
+                int fig_item_id = 115 + fig_idx;
+                fig_name = readCp949Utf8(mem_, kItemBase + static_cast<uint32_t>(fig_item_id) * kItemStride + 0x08u, 26);
+            }
             std::string sname = readCp949Utf8(mem_, sb + 0x04u, 19);
             if (sname.empty()) sname = cls_name.empty() ? "함선" : cls_name;
 
-            os << "{\"name\":\"" << jsonEscape(sname) << "\""
+            os << "{\"slot\":" << i
+               << ",\"name\":\"" << jsonEscape(sname) << "\""
                << ",\"cls\":\"" << jsonEscape(cls_name) << "\""
                << ",\"hp\":" << hp
                << ",\"maxHp\":" << max_hp
@@ -1751,6 +1822,8 @@ std::string Dk4Runner::getFleetCommandJson() const {
                << ",\"food\":" << food
                << ",\"water\":" << water
                << ",\"fat\":" << fat
+               << ",\"figId\":" << (fig_idx >= 0 && fig_idx < 12 ? fig_idx : -1)
+               << ",\"figName\":\"" << jsonEscape(fig_name) << "\""
                << ",\"cargo\":[";
             bool first_c = true;
             for (int h = 0; h < 5; ++h) {
@@ -1854,6 +1927,157 @@ std::string Dk4Runner::getFleetCommandJson() const {
     }
     os << "]}";
     return os.str();
+}
+
+bool Dk4Runner::unlockConditionalCanal(int cost_gold) {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return false;
+    if (!env_.hasCanalMap()) return false;
+    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+    if (protag_id < 0 || protag_id >= 7) return false;
+    int player_force_id = kProtagForceIds[protag_id];
+    uint32_t gold_va = kForceBase + static_cast<uint32_t>(player_force_id) * kForceStride + 0x08u;
+    if (!mem_.isValidRange(gold_va, 4u)) return false;
+    uint32_t cur = mem_.read32(gold_va);
+    if (cost_gold > 0 && cur < static_cast<uint32_t>(cost_gold)) return false;
+    if (cost_gold > 0) {
+        mem_.write32(gold_va, cur - static_cast<uint32_t>(cost_gold));
+    }
+    env_.setCanalEnabled(true);
+    return true;
+}
+
+bool Dk4Runner::detachShipFigurehead(int fleet_ship_slot) {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return false;
+    if (fleet_ship_slot < 0 || fleet_ship_slot >= 5) return false;
+    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+    if (protag_id < 0 || protag_id >= 7) return false;
+
+    uint32_t pf = kFleetArrBase + static_cast<uint32_t>(protag_id) * kFleetStride;
+    int sid = static_cast<int>(mem_.read8(pf + 0x10u + static_cast<uint32_t>(fleet_ship_slot) * 8u));
+    if (sid < 0 || sid >= kShipCount) return false;
+
+    uint32_t sb = kShipBase + static_cast<uint32_t>(sid) * kShipStride;
+    int fig_idx = static_cast<int>(mem_.read8(sb + 0x47u));
+    if (fig_idx < 0 || fig_idx >= 12) return false;
+
+    // Clear ship figurehead (0x0D = none, verified from 0x004DF850) & return item to player inventory!
+    mem_.write8(sb + 0x47u, 0x0Du);
+    int item_id = 115 + fig_idx;
+    uint32_t ib = kItemBase + static_cast<uint32_t>(item_id) * kItemStride;
+    uint8_t flags = mem_.read8(ib + 0x34u);
+    mem_.write8(ib + 0x34u, static_cast<uint8_t>(flags | 0x04u));
+    return true;
+}
+
+bool Dk4Runner::recruitAllStarMate(int char_id) {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return false;
+    if (char_id < 7 || char_id > 38) return false;
+    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+    if (protag_id < 0 || protag_id >= 7) return false;
+    int player_force_id = kProtagForceIds[protag_id];
+
+    uint32_t cb = kCharLiveBase + static_cast<uint32_t>(char_id) * kCharLiveStride;
+    if (!mem_.isValidRange(cb, kCharLiveStride)) return false;
+    mem_.write8(cb + 0x08u, static_cast<uint8_t>(player_force_id));
+    mem_.write8(cb + 0x09u, 0u);  // active in fleet
+    mem_.write8(cb + 0x1Eu, 2u);  // officer/mate role
+    return true;
+}
+
+bool Dk4Runner::applySandboxAction(int action, int param) {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return false;
+    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+    if (protag_id < 0 || protag_id >= 7) return false;
+    int player_force_id = kProtagForceIds[protag_id];
+
+    if (action == 0) {
+        // Add sandbox starting capital
+        return grantDiscoveryGold(param);
+    } else if (action == 1) {
+        // Full fleet hull repair & fatigue clear
+        uint32_t pf = kFleetArrBase + static_cast<uint32_t>(protag_id) * kFleetStride;
+        bool any = false;
+        for (int s = 0; s < 5; ++s) {
+            int sid = static_cast<int>(mem_.read8(pf + 0x10u + static_cast<uint32_t>(s) * 8u));
+            if (sid < 0 || sid >= kShipCount) continue;
+            uint32_t sb = kShipBase + static_cast<uint32_t>(sid) * kShipStride;
+            int cls = static_cast<int>(mem_.read8(sb + 0x17u));
+            uint16_t max_hp = 50;
+            if (cls >= 0 && cls < kShipClassCount) {
+                max_hp = std::max<uint16_t>(1, mem_.read16(kShipClassBase + static_cast<uint32_t>(cls) * kShipClassStride + 0x0Au));
+            }
+            uint16_t cur_hp = mem_.read16(sb + 0x3Eu);
+            if (cur_hp < max_hp) mem_.write16(sb + 0x3Eu, max_hp);
+            mem_.write16(sb + 0x42u, 0u); // clear fatigue
+            any = true;
+        }
+        return any;
+    } else if (action == 2) {
+        // Veteran officer training (+param to all 6 stats, clamped at 99)
+        int delta = std::clamp(param, 1, 20);
+        for (int id = 0; id <= 38; ++id) {
+            uint32_t cb = kCharLiveBase + static_cast<uint32_t>(id) * kCharLiveStride;
+            if (static_cast<int>(mem_.read8(cb + 0x08u)) != player_force_id && id != protag_id) continue;
+            if (static_cast<int>(mem_.read8(cb + 0x09u)) == 6) continue;
+            for (uint32_t k = 0; k < 6u; ++k) {
+                int v = static_cast<int>(mem_.read8(cb + 0x0Bu + k));
+                mem_.write8(cb + 0x0Bu + k, static_cast<uint8_t>(std::min(99, v + delta)));
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+void Dk4Runner::tickPhase4Modifiers() {
+    if (difficulty_mode_ <= 0 || !reached_winmain_ || cpu_.faulted || env_.processExited()) return;
+    if (!isInOcean() && !isInPort()) return;
+    uint64_t cur = env_.frameCounter();
+    // Run gently once every ~1200 frames (~20 seconds of gameplay) so AI rivals stay competitive without lag
+    if (cur < last_difficulty_tick_frame_ + 1200u) return;
+    last_difficulty_tick_frame_ = cur;
+
+    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+    if (protag_id < 0 || protag_id >= 7) return;
+    int player_force_id = kProtagForceIds[protag_id];
+
+    // 1) Reinforce rival AI force treasuries so mid/late-game rivals actively invest & build fleets
+    uint32_t min_bonus = (difficulty_mode_ >= 2) ? 60000u : 25000u;
+    uint32_t pct_bonus = (difficulty_mode_ >= 2) ? 6u : 3u;
+    for (int fid = 0; fid < kForceCount; ++fid) {
+        if (fid == player_force_id) continue;
+        uint32_t gold_va = kForceBase + static_cast<uint32_t>(fid) * kForceStride + 0x08u;
+        uint32_t g = mem_.read32(gold_va);
+        if (g == 0u) continue; // defeated / inactive force
+        uint32_t add = std::max(min_bonus, (g * pct_bonus) / 100u);
+        mem_.write32(gold_va, std::min<uint32_t>(g + add, 50000000u));
+    }
+
+    // 2) Keep active non-player naval fleets healthy (outside active battle so mid-combat HP is never cheated!)
+    if (!isInBattle()) {
+        for (int f = 0; f < kFleetCount; ++f) {
+            if (f == protag_id) continue;
+            uint32_t fb = kFleetArrBase + static_cast<uint32_t>(f) * kFleetStride;
+            int adm = static_cast<int>(mem_.read8(fb + 0x08u));
+            if (adm < 0 || adm >= 243) continue;
+            if (static_cast<int>(mem_.read8(kCharLiveBase + static_cast<uint32_t>(adm) * kCharLiveStride + 0x08u)) == player_force_id) {
+                continue;
+            }
+            for (int s = 0; s < 5; ++s) {
+                int sid = static_cast<int>(mem_.read8(fb + 0x10u + static_cast<uint32_t>(s) * 8u));
+                if (sid < 0 || sid >= kShipCount) continue;
+                uint32_t sb = kShipBase + static_cast<uint32_t>(sid) * kShipStride;
+                int cls = static_cast<int>(mem_.read8(sb + 0x17u));
+                if (cls < 0 || cls >= kShipClassCount) continue;
+                uint16_t max_hp = std::max<uint16_t>(1, mem_.read16(kShipClassBase + static_cast<uint32_t>(cls) * kShipClassStride + 0x0Au));
+                uint16_t cur_hp = mem_.read16(sb + 0x3Eu);
+                if (cur_hp > 0 && cur_hp < max_hp) {
+                    uint16_t heal = static_cast<uint16_t>(difficulty_mode_ >= 2 ? 12 : 5);
+                    mem_.write16(sb + 0x3Eu, std::min<uint16_t>(max_hp, cur_hp + heal));
+                }
+            }
+        }
+    }
 }
 
 } // namespace dk4

@@ -333,10 +333,17 @@ object RemasterDialogs {
 
         val listBox = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(8))
+            setPadding(0, dp(4), 0, dp(10))
         }
-        val scroll = ScrollView(activity).apply { addView(listBox) }
-        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(245)))
+        root.addView(listBox, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val outerScroll = ScrollView(activity).apply {
+            isScrollbarFadingEnabled = false
+            addView(root)
+        }
 
         var currentFilter = 0 // 0=미영입만, 1=전체, 2=영입완료
         var atlasSeaFilter = -1 // -1=전체, 0..6=해역별
@@ -509,9 +516,9 @@ object RemasterDialogs {
             ).apply { rightMargin = dp(3) })
         }
 
-        tabMatesBtn.setOnClickListener { renderMates() }
-        tabEventsBtn.setOnClickListener { renderEvents() }
-        tabAtlasBtn.setOnClickListener { renderAtlas() }
+        tabMatesBtn.setOnClickListener { renderMates(); outerScroll.scrollTo(0, 0) }
+        tabEventsBtn.setOnClickListener { renderEvents(); outerScroll.scrollTo(0, 0) }
+        tabAtlasBtn.setOnClickListener { renderAtlas(); outerScroll.scrollTo(0, 0) }
         filtUnrecBtn.setOnClickListener { currentFilter = 0; renderMates() }
         filtAllBtn.setOnClickListener { currentFilter = 1; renderMates() }
         filtMineBtn.setOnClickListener { currentFilter = 2; renderMates() }
@@ -520,7 +527,7 @@ object RemasterDialogs {
 
         AlertDialog.Builder(activity)
             .setTitle("동료 · 이벤트 · 발견물 도감")
-            .setView(root)
+            .setView(outerScroll)
             .setNeutralButton("🌍 세계 현황") { _, _ ->
                 showWorldDashboardDialog(activity, onDismiss)
             }
@@ -629,10 +636,17 @@ object RemasterDialogs {
 
         val listBox = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(8))
+            setPadding(0, dp(4), 0, dp(10))
         }
-        val scroll = ScrollView(activity).apply { addView(listBox) }
-        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(250)))
+        root.addView(listBox, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val outerScroll = ScrollView(activity).apply {
+            isScrollbarFadingEnabled = false
+            addView(root)
+        }
 
         var cityFilter = 0 // 0=전체, 1=내 도시, 2=미계약, 3=발견만
         var searchQuery = ""
@@ -825,9 +839,9 @@ object RemasterDialogs {
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        tabBoomBtn.setOnClickListener { renderBooms() }
-        tabCityBtn.setOnClickListener { renderCities() }
-        tabForceBtn.setOnClickListener { renderForces() }
+        tabBoomBtn.setOnClickListener { renderBooms(); outerScroll.scrollTo(0, 0) }
+        tabCityBtn.setOnClickListener { renderCities(); outerScroll.scrollTo(0, 0) }
+        tabForceBtn.setOnClickListener { renderForces(); outerScroll.scrollTo(0, 0) }
         fAllBtn.setOnClickListener { cityFilter = 0; renderCities() }
         fMineBtn.setOnClickListener { cityFilter = 1; renderCities() }
         fFreeBtn.setOnClickListener { cityFilter = 2; renderCities() }
@@ -837,7 +851,7 @@ object RemasterDialogs {
 
         dialog = AlertDialog.Builder(activity)
             .setTitle("🌍 세계 현황 (유행 · 도시 · 세력)")
-            .setView(root)
+            .setView(outerScroll)
             .setPositiveButton("닫기") { _, _ -> onDismiss() }
             .setOnCancelListener { onDismiss() }
             .create()

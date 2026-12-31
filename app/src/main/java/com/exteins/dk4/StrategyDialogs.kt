@@ -312,13 +312,17 @@ object StrategyDialogs {
 
         val listBox = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(2), dp(2), dp(2), dp(6))
+            setPadding(dp(2), dp(2), dp(2), dp(14))
         }
-        val listScroll = ScrollView(activity).apply { addView(listBox) }
-        root.addView(listScroll, LinearLayout.LayoutParams(
+        root.addView(listBox, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(250)
+            LinearLayout.LayoutParams.WRAP_CONTENT
         ))
+
+        val outerScroll = ScrollView(activity).apply {
+            isScrollbarFadingEnabled = false
+            addView(root)
+        }
 
         var activeTab = initialTab.coerceIn(0, 3)
         var cabinPreset = 3  // Default: ⚖ A/B 균형 육성
@@ -787,7 +791,7 @@ object StrategyDialogs {
 
         dialog = AlertDialog.Builder(activity)
             .setTitle("⚔ 전략 본부 — 황금항로 · 함대 · 항해사 · 장비")
-            .setView(root)
+            .setView(outerScroll)
             .setPositiveButton("닫기", null)
             .setOnDismissListener { onDismiss() }
             .create()

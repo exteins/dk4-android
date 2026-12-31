@@ -39,6 +39,7 @@ enum class Dk4Action(val label: String, val holdable: Boolean = false) {
     WORLD_DASHBOARD("세계 현황 (유행/도시/세력)"),
     DISCOVERY_JOURNAL("대발견물 도감 · 주점 소문 · 보고"),
     STRATEGY_HUB("전략 본부 (황금항로/함대/항해사/장비)"),
+    CHRONICLE_MODS("항해 일지 · 도전과제 · 모드"),
     TOGGLE_AUTO_SAIL_TRIM("수동항해: 자동 돛 조정 ON/OFF"),
     MODAL_CONFIRM("투자/교역 결정 (바로 확정)"),
     CYCLE_SPEED("배속 전환 (1x/2x/4x)"),

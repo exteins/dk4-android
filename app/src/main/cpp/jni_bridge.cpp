@@ -283,6 +283,10 @@ void tickPendingHoldSteps() {
     }
 }
 
+bool g_phase4_canal_enabled = false;
+int g_phase4_difficulty_mode = 0;
+std::string g_phase4_mod_override_dir;
+
 } // namespace
 
 extern "C" {
@@ -294,6 +298,9 @@ Java_com_exteins_dk4_NativeBridge_nativeLoadGame(JNIEnv* env, jobject, jstring j
     resetInputState();
     const char* dir = env->GetStringUTFChars(jGameDir, nullptr);
     g_runner = std::make_unique<dk4::Dk4Runner>();
+    g_runner->setCanalEnabled(g_phase4_canal_enabled);
+    g_runner->setDifficultyMode(g_phase4_difficulty_mode);
+    g_runner->setModOverrideDir(g_phase4_mod_override_dir);
     bool ok = g_runner->loadGame(dir ? dir : "");
     if (!ok) {
         LOGE("loadGame failed: %s", g_runner->lastError().c_str());
@@ -636,6 +643,62 @@ Java_com_exteins_dk4_NativeBridge_nativeGetFleetCommandJson(JNIEnv* env, jobject
     std::lock_guard<std::mutex> lk(g_mutex);
     std::string s = g_runner ? g_runner->getFleetCommandJson() : "{}";
     return env->NewStringUTF(s.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeSetPhase4Config(
+    JNIEnv* env, jobject, jboolean canalEnabled, jint difficultyMode, jstring jModOverrideDir) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_phase4_canal_enabled = (canalEnabled == JNI_TRUE);
+    g_phase4_difficulty_mode = static_cast<int>(difficultyMode);
+    if (jModOverrideDir) {
+        const char* p = env->GetStringUTFChars(jModOverrideDir, nullptr);
+        g_phase4_mod_override_dir = p ? p : "";
+        if (p) env->ReleaseStringUTFChars(jModOverrideDir, p);
+    } else {
+        g_phase4_mod_override_dir.clear();
+    }
+    if (g_runner) {
+        g_runner->setCanalEnabled(g_phase4_canal_enabled);
+        g_runner->setDifficultyMode(g_phase4_difficulty_mode);
+        g_runner->setModOverrideDir(g_phase4_mod_override_dir);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeHasCanalMap(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    return (g_runner && g_runner->hasCanalMap()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeUnlockConditionalCanal(JNIEnv*, jobject, jint costGold) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return JNI_FALSE;
+    bool ok = g_runner->unlockConditionalCanal(static_cast<int>(costGold));
+    if (ok) g_phase4_canal_enabled = true;
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeDetachFigurehead(JNIEnv*, jobject, jint shipSlot) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return JNI_FALSE;
+    return g_runner->detachShipFigurehead(static_cast<int>(shipSlot)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeRecruitAllStarMate(JNIEnv*, jobject, jint charId) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return JNI_FALSE;
+    return g_runner->recruitAllStarMate(static_cast<int>(charId)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeApplySandboxAction(JNIEnv*, jobject, jint action, jint param) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return JNI_FALSE;
+    return g_runner->applySandboxAction(static_cast<int>(action), static_cast<int>(param)) ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

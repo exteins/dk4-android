@@ -77,6 +77,16 @@ public:
     bool triggerModalAction(int action);
     bool grantDiscoveryGold(int gold_delta);
 
+    // v2.0.0 Phase 4: Canal VFS, External HD/Mod Pack, Difficulty/AI, QoL Fixes & Sandbox
+    void setCanalEnabled(bool enabled) { env_.setCanalEnabled(enabled); }
+    bool hasCanalMap() const { return env_.hasCanalMap(); }
+    void setModOverrideDir(const std::string& dir) { env_.setModOverrideDir(dir); }
+    void setDifficultyMode(int mode) { difficulty_mode_ = mode; }
+    bool unlockConditionalCanal(int cost_gold);
+    bool detachShipFigurehead(int fleet_ship_slot);
+    bool recruitAllStarMate(int char_id);
+    bool applySandboxAction(int action, int param);
+
     StepStats stats() const;
     const std::string& lastError() const { return last_error_; }
     const std::string& faultMessage() const { return cpu_.fault_msg; }
@@ -88,6 +98,7 @@ public:
 private:
     void installRemasterHooks();
     void tickRemasterMacro();
+    void tickPhase4Modifiers();
 
     struct MacroStep {
         enum Kind { WAIT, CLICK, KEY_TAP, UNTIL_LEAVE_PORT } kind = WAIT;
@@ -113,6 +124,10 @@ private:
 
     // Auto-sail trim (자동 돛 조정)
     bool auto_sail_trim_ = false;
+
+    // Phase 4 Difficulty / AI Balance modifier state (0=Classic, 1=Balance, 2=Hardcore)
+    int difficulty_mode_ = 0;
+    uint64_t last_difficulty_tick_frame_ = 0;
 
     // Live Ocean Status & Sail Widget observer state
     int live_food_ = -1;

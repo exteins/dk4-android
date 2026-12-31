@@ -155,6 +155,13 @@ public:
     void setGameDir(const std::string& dir);
     const std::string& gameDir() const { return game_dir_; }
 
+    // Phase 4: Suez/Panama Canal VFS redirect (World.dat -> World_Canal.dat) & External HD/Mod Override Pack
+    void setCanalEnabled(bool enable) { canal_enabled_ = enable; }
+    bool canalEnabled() const { return canal_enabled_; }
+    bool hasCanalMap() const;
+    void setModOverrideDir(const std::string& dir) { mod_override_dir_ = dir; }
+    const std::string& modOverrideDir() const { return mod_override_dir_; }
+
     void setTraceApi(bool enable) { trace_api_ = enable; }
     bool traceApi() const { return trace_api_; }
 
@@ -366,6 +373,8 @@ private:
     friend class Dk4Runner;
 
     std::string game_dir_;
+    bool canal_enabled_ = false;
+    std::string mod_override_dir_;
     bool trace_api_ = false;
     uint32_t virtual_time_ms_ = 1000;
     uint64_t tick_calls_ = 0;
