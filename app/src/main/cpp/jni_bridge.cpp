@@ -719,4 +719,56 @@ Java_com_exteins_dk4_NativeBridge_nativeConsumeIngameMenuAction(JNIEnv*, jobject
     return static_cast<jint>(g_runner->consumeIngameMenuAction());
 }
 
+JNIEXPORT jint JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeApplyCabinAssignments(
+    JNIEnv* env, jobject, jintArray jSlots, jintArray jCharIds) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner || !jSlots || !jCharIds) return 0;
+    jsize n1 = env->GetArrayLength(jSlots);
+    jsize n2 = env->GetArrayLength(jCharIds);
+    jsize n = (n1 < n2) ? n1 : n2;
+    if (n <= 0) return 0;
+    jint* slots = env->GetIntArrayElements(jSlots, nullptr);
+    jint* chars = env->GetIntArrayElements(jCharIds, nullptr);
+    std::vector<std::pair<int, int>> pairs;
+    pairs.reserve(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        pairs.emplace_back(static_cast<int>(slots[i]), static_cast<int>(chars[i]));
+    }
+    env->ReleaseIntArrayElements(jSlots, slots, JNI_ABORT);
+    env->ReleaseIntArrayElements(jCharIds, chars, JNI_ABORT);
+    return static_cast<jint>(g_runner->applyCabinAssignments(pairs));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeStartCoordAutoSail(
+    JNIEnv* env, jobject, jint wx, jint wy, jstring jLabel) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return env->NewStringUTF("err:게임이 로드되지 않았습니다");
+    std::string label;
+    if (jLabel) {
+        const char* p = env->GetStringUTFChars(jLabel, nullptr);
+        if (p) {
+            label = p;
+            env->ReleaseStringUTFChars(jLabel, p);
+        }
+    }
+    std::string res = g_runner->startCoordAutoSail(static_cast<int>(wx), static_cast<int>(wy), label);
+    return env->NewStringUTF(res.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeCancelCoordAutoSail(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (g_runner) g_runner->cancelCoordAutoSail();
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_exteins_dk4_NativeBridge_nativeConsumeCoordNavStatus(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (!g_runner) return env->NewStringUTF("");
+    std::string s = g_runner->consumeCoordNavStatus();
+    return env->NewStringUTF(s.c_str());
+}
+
 } // extern "C"

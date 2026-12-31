@@ -68,4 +68,10 @@ object NativeBridge {
     // v2.1.0 Native In-Game F3/F5 Menu Integration
     external fun nativeSetIngameMenuFlags(mask: Int)
     external fun nativeConsumeIngameMenuAction(): Int
+
+    // v2.2.0 1-Tap Cabin Auto-Assign & Treasure Coordinate Auto-Sail
+    external fun nativeApplyCabinAssignments(slots: IntArray, charIds: IntArray): Int
+    external fun nativeStartCoordAutoSail(wx: Int, wy: Int, label: String): String
+    external fun nativeCancelCoordAutoSail()
+    external fun nativeConsumeCoordNavStatus(): String
 }

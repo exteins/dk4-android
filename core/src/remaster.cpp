@@ -746,10 +746,9 @@ void Dk4Runner::installRemasterHooks() {
         });
     }
 
-    // 7) Auto-Sail Trim observer hook inside SailWidget::Draw (0x004A61F9):
-    //    EBX = player flagship (+0x18 = ship_heading u8)
+    // 7) Auto-Sail Trim & v2.2.0 Coordinate Autopilot hook inside SailWidget::Draw (0x004A61F9):
+    //    EBX = player flagship (+0x18 = ship_heading u8: 0=N, 64=E, 128=S, 192=W)
     //    ESI = SailWidget (+0x2C = wind_angle u8, +0x30 = wind_strength s32)
-    //    Optimal sail angle maximizing DH4PK thrust cos(s - rel_wind)*cos(s) is s = clamp(rel_wind / 2, -63, +63)!
     static const uint8_t kSigSailDraw[] = {0x8A, 0x53, 0x18, 0xD1, 0xF8};
     if (matchSig(mem_, kHookSailDraw, kSigSailDraw, sizeof(kSigSailDraw))) {
         cpu_.addEipHook(kHookSailDraw, [this](X86Cpu& c) -> bool {
@@ -765,7 +764,80 @@ void Dk4Runner::installRemasterHooks() {
             live_wind_angle_ = static_cast<int>(wind_ang);
             live_wind_str_ = wind_str;
 
-            if (!auto_sail_trim_ || isSubMenuOpen() || wind_str <= 0) return false;
+            // v2.2.0 Treasure Coordinate Autopilot (ocean steering)
+            bool nav_trim = false;
+            if (coord_nav_active_) {
+                if (isInBattle()) {
+                    coord_nav_active_ = false;
+                    coord_nav_waiting_ocean_ = false;
+                    coord_nav_status_ = "canceled:해전 돌입으로 좌표 자동이동이 중단되었습니다";
+                } else if (!isSubMenuOpen()) {
+                    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+                    if (protag_id >= 0 && protag_id < 7) {
+                        uint32_t pf = kFleetArrBase + static_cast<uint32_t>(protag_id) * kFleetStride;
+                        int32_t pwx = static_cast<int32_t>(mem_.read32(pf + 0x34u));
+                        int32_t pwy = static_cast<int32_t>(mem_.read32(pf + 0x38u));
+                        if (coord_nav_waiting_ocean_) {
+                            coord_nav_waiting_ocean_ = false;
+                            coord_nav_last_wx_ = pwx;
+                            coord_nav_last_wy_ = pwy;
+                            coord_nav_stuck_ticks_ = 0;
+                            coord_nav_avoid_ticks_ = 0;
+                        }
+                        // Ensure sails are unfurled while autopilot is active
+                        constexpr uint32_t kSailUnfurlVa = 0x005A06C8u;
+                        if (mem_.read8(kSailUnfurlVa) == 0u) {
+                            mem_.write8(kSailUnfurlVa, 0x01u);
+                        }
+                        double dx = static_cast<double>(coord_nav_wx_ - pwx);
+                        if (dx > 20160.0) dx -= 40320.0;
+                        else if (dx < -20160.0) dx += 40320.0;
+                        double dy = static_cast<double>(coord_nav_wy_ - pwy);
+                        double dist_deg = std::hypot(dx, dy) / 112.0;
+
+                        if (dist_deg <= 1.25) {
+                            // Arrived at target treasure coordinate -> furl sails cleanly & notify
+                            coord_nav_active_ = false;
+                            mem_.write8(kSailUnfurlVa, 0u);
+                            coord_nav_status_ = "arrived:" + coord_nav_label_;
+                        } else {
+                            // Gentle coastal obstacle detection & sliding
+                            double moved = std::hypot(static_cast<double>(pwx - coord_nav_last_wx_),
+                                                      static_cast<double>(pwy - coord_nav_last_wy_));
+                            if (moved >= 6.0) {
+                                coord_nav_last_wx_ = pwx;
+                                coord_nav_last_wy_ = pwy;
+                                coord_nav_stuck_ticks_ = 0;
+                            } else {
+                                coord_nav_stuck_ticks_++;
+                                if (coord_nav_stuck_ticks_ >= 24) {
+                                    coord_nav_stuck_ticks_ = 0;
+                                    coord_nav_avoid_ticks_ = 36;
+                                    coord_nav_avoid_sign_ = -coord_nav_avoid_sign_;
+                                }
+                            }
+                            int avoid_off = 0;
+                            if (coord_nav_avoid_ticks_ > 0) {
+                                coord_nav_avoid_ticks_--;
+                                avoid_off = coord_nav_avoid_sign_ * 52;
+                            }
+                            // Compass heading byte (0=N, 64=E, 128=S, 192=W) verified from 0x476B80
+                            double rad = std::atan2(dx, -dy);
+                            int target_hdg = (static_cast<int>(std::lround(rad * 128.0 / 3.141592653589793)) + avoid_off) & 0xFF;
+                            int diff = static_cast<int>(static_cast<int8_t>(static_cast<uint8_t>(target_hdg - ship_hdg)));
+                            if (diff != 0) {
+                                int step = std::clamp(diff, -4, 4);
+                                ship_hdg = static_cast<uint8_t>((static_cast<int>(ship_hdg) + step) & 0xFF);
+                                mem_.write8(flagship + 0x18u, ship_hdg);
+                                live_ship_heading_ = static_cast<int>(ship_hdg);
+                            }
+                            nav_trim = true;
+                        }
+                    }
+                }
+            }
+
+            if ((!auto_sail_trim_ && !nav_trim) || isSubMenuOpen() || wind_str <= 0) return false;
             int rel_wind = static_cast<int>(static_cast<int8_t>(wind_ang - ship_hdg));
             int target_rel = std::clamp(rel_wind / 2, -0x3F, 0x3F);
 
@@ -1643,6 +1715,22 @@ std::string Dk4Runner::getGameStatusJson() const {
         }
     }
 
+    if (coord_nav_active_ && isInOcean()) {
+        double dx = static_cast<double>(coord_nav_wx_ - wx);
+        if (dx > 20160.0) dx -= 40320.0;
+        else if (dx < -20160.0) dx += 40320.0;
+        double dy = static_cast<double>(coord_nav_wy_ - wy);
+        int dist10 = static_cast<int>(std::lround((std::hypot(dx, dy) / 112.0) * 10.0));
+        static const char* kDirs[8] = {"북", "북동", "동", "남동", "남", "남서", "서", "북서"};
+        double deg = std::atan2(dx, -dy) * 180.0 / 3.141592653589793;
+        if (deg < 0.0) deg += 360.0;
+        int d_idx = static_cast<int>(std::floor((deg + 22.5) / 45.0)) & 7;
+        os << ",\"coordNav\":{\"active\":true"
+           << ",\"label\":\"" << jsonEscape(coord_nav_label_) << "\""
+           << ",\"dist10\":" << dist10
+           << ",\"dir\":\"" << kDirs[d_idx] << "\"}";
+    }
+
     os << "}";
     return os.str();
 }
@@ -2068,8 +2156,53 @@ std::string Dk4Runner::getFleetCommandJson() const {
            << ",\"eqBy\":\"" << jsonEscape(equipped_by[i]) << "\""
            << ",\"shop\":\"" << jsonEscape(shop_city < kCityCount ? readCityName(mem_, shop_city) : "") << "\""
            << ",\"hasCoord\":" << (has_coord ? "true" : "false")
+           << ",\"wx\":" << iwx
+           << ",\"wy\":" << iwy
            << ",\"lat10\":" << lat10
            << ",\"lon10\":" << lon10 << "}";
+    }
+    os << "]";
+
+    // 4) Flagship installed cabins (verified CShip+0x1E -> kShipBase-4+0x1E = kShipBase+0x1A, occupant at 0x005A06CA)
+    os << ",\"cabins\":[";
+    {
+        uint32_t pf = kFleetArrBase + static_cast<uint32_t>(protag_id) * kFleetStride;
+        int flag_sid = static_cast<int>(mem_.read8(pf + 0x10u));
+        if (flag_sid >= 0 && flag_sid < kShipCount) {
+            uint32_t flag_cab_base = (kShipBase - 4u) + static_cast<uint32_t>(flag_sid) * kShipStride + 0x1Eu;
+            constexpr uint32_t kCabinOccBase = 0x005A06CAu;
+            bool first_cab = true;
+            for (int slot = 0; slot < 31; ++slot) {
+                int kind = static_cast<int>(mem_.read8(flag_cab_base + static_cast<uint32_t>(slot)));
+                bool assignable = (kind >= 0 && kind <= 8) || (kind >= 13 && kind <= 15) || (kind >= 17 && kind <= 20);
+                if (!assignable) continue;
+                int occ = static_cast<int>(mem_.read8(kCabinOccBase + static_cast<uint32_t>(slot)));
+                if (occ == 0xF4 || occ >= 243) occ = -1;
+                if (!first_cab) os << ",";
+                first_cab = false;
+                os << "{\"slot\":" << slot << ",\"kind\":" << kind << ",\"occ\":" << occ << "}";
+            }
+        }
+    }
+    os << "]";
+
+    // 5) Regional Fleet Admirals (excluded from flagship cabin auto-assign so we never strip a regional fleet)
+    os << ",\"regionalAdmirals\":[";
+    {
+        bool first_ra = true;
+        for (int f = 0; f < kFleetCount; ++f) {
+            if (f == protag_id) continue;
+            uint32_t fb = kFleetArrBase + static_cast<uint32_t>(f) * kFleetStride;
+            int s0 = static_cast<int>(mem_.read8(fb + 0x10u));
+            if (s0 < 0 || s0 >= kShipCount) continue;
+            int adm = static_cast<int>(mem_.read8(fb + 0x08u));
+            if (adm < 0 || adm >= 243) continue;
+            int fid = static_cast<int>(mem_.read8(kCharLiveBase + static_cast<uint32_t>(adm) * kCharLiveStride + 0x08u));
+            if (fid != player_force_id) continue;
+            if (!first_ra) os << ",";
+            first_ra = false;
+            os << adm;
+        }
     }
     os << "]}";
     return os.str();
@@ -2173,6 +2306,152 @@ bool Dk4Runner::applySandboxAction(int action, int param) {
         return true;
     }
     return false;
+}
+
+int Dk4Runner::applyCabinAssignments(const std::vector<std::pair<int, int>>& assignments) {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return 0;
+    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+    if (protag_id < 0 || protag_id >= 7) return 0;
+    int player_force_id = kProtagForceIds[protag_id];
+
+    uint32_t pf = kFleetArrBase + static_cast<uint32_t>(protag_id) * kFleetStride;
+    int flag_sid = static_cast<int>(mem_.read8(pf + 0x10u));
+    if (flag_sid < 0 || flag_sid >= kShipCount) return 0;
+
+    uint32_t flag_cab_base = (kShipBase - 4u) + static_cast<uint32_t>(flag_sid) * kShipStride + 0x1Eu;
+    constexpr uint32_t kCabinOccBase = 0x005A06CAu;
+
+    // Collect regional fleet admirals so we never yank them from regional fleets
+    bool is_reg_adm[244] = {};
+    for (int f = 0; f < kFleetCount; ++f) {
+        if (f == protag_id) continue;
+        uint32_t fb = kFleetArrBase + static_cast<uint32_t>(f) * kFleetStride;
+        int s0 = static_cast<int>(mem_.read8(fb + 0x10u));
+        if (s0 < 0 || s0 >= kShipCount) continue;
+        int adm = static_cast<int>(mem_.read8(fb + 0x08u));
+        if (adm >= 0 && adm < 243) {
+            int fid = static_cast<int>(mem_.read8(kCharLiveBase + static_cast<uint32_t>(adm) * kCharLiveStride + 0x08u));
+            if (fid == player_force_id) is_reg_adm[adm] = true;
+        }
+    }
+
+    // Clear all non-captain cabin slots to 0xF4 (empty) while keeping protagonist in 함장실 (kind == 5)
+    int captain_slot = -1;
+    for (int slot = 0; slot < 31; ++slot) {
+        int kind = static_cast<int>(mem_.read8(flag_cab_base + static_cast<uint32_t>(slot)));
+        if (kind == 5) {
+            captain_slot = slot;
+            mem_.write8(kCabinOccBase + static_cast<uint32_t>(slot), static_cast<uint8_t>(protag_id));
+        } else {
+            mem_.write8(kCabinOccBase + static_cast<uint32_t>(slot), 0xF4u);
+        }
+    }
+
+    bool used_char[244] = {};
+    used_char[protag_id] = true;
+    int applied = 0;
+
+    for (const auto& kv : assignments) {
+        int slot = kv.first;
+        int cid = kv.second;
+        if (slot < 0 || slot >= 31 || slot == captain_slot) continue;
+        if (cid < 0 || cid > 38 || used_char[cid] || is_reg_adm[cid]) continue;
+
+        int kind = static_cast<int>(mem_.read8(flag_cab_base + static_cast<uint32_t>(slot)));
+        bool assignable = (kind >= 0 && kind <= 8 && kind != 5) ||
+                          (kind >= 13 && kind <= 15) ||
+                          (kind >= 17 && kind <= 20);
+        if (!assignable) continue;
+
+        uint32_t cb = kCharLiveBase + static_cast<uint32_t>(cid) * kCharLiveStride;
+        int fid = static_cast<int>(mem_.read8(cb + 0x08u));
+        int st = static_cast<int>(mem_.read8(cb + 0x09u));
+        if (fid != player_force_id || st == 6) continue;
+
+        mem_.write8(kCabinOccBase + static_cast<uint32_t>(slot), static_cast<uint8_t>(cid));
+        used_char[cid] = true;
+        applied++;
+    }
+    return applied;
+}
+
+std::string Dk4Runner::startCoordAutoSail(int target_wx, int target_wy, const std::string& label) {
+    if (cpu_.faulted || env_.processExited() || !reached_winmain_) return "err:게임이 로드되지 않았습니다";
+    if (target_wx <= 0 || target_wy <= 0) return "err:유효한 보물 좌표가 없습니다";
+    int protag_id = static_cast<int>(mem_.read32(kActiveProtagVa));
+    if (protag_id < 0 || protag_id >= 7) return "err:시나리오 진입 후 사용해 주세요";
+
+    if (isInOcean()) {
+        uint32_t pf = kFleetArrBase + static_cast<uint32_t>(protag_id) * kFleetStride;
+        coord_nav_wx_ = target_wx;
+        coord_nav_wy_ = target_wy;
+        coord_nav_label_ = label;
+        coord_nav_last_wx_ = static_cast<int>(mem_.read32(pf + 0x34u));
+        coord_nav_last_wy_ = static_cast<int>(mem_.read32(pf + 0x38u));
+        coord_nav_stuck_ticks_ = 0;
+        coord_nav_avoid_ticks_ = 0;
+        coord_nav_waiting_ocean_ = false;
+        coord_nav_active_ = true;
+        return "ocean:" + label;
+    }
+
+    if (isInPort()) {
+        int cur_port = currentPortId();
+        int best_city = -1;
+        double best_dist = 1e18;
+        double cur_dist = 1e18;
+
+        for (int i = 0; i < kCityCount; ++i) {
+            uint32_t cl = kCityLiveBase + static_cast<uint32_t>(i) * kCityLiveStride;
+            bool disc = (mem_.read8(cl + 0x06u) != 0u);
+            if (!disc && i != cur_port) continue;
+            uint32_t cs = kCityStaticBase + static_cast<uint32_t>(i) * kCityStaticStride;
+            int32_t cx = static_cast<int32_t>(mem_.read32(cs + 0x14u));
+            int32_t cy = static_cast<int32_t>(mem_.read32(cs + 0x18u));
+            double dx = static_cast<double>(target_wx - cx);
+            if (dx > 20160.0) dx -= 40320.0;
+            else if (dx < -20160.0) dx += 40320.0;
+            double dy = static_cast<double>(target_wy - cy);
+            double d = std::hypot(dx, dy) / 112.0;
+            if (i == cur_port) cur_dist = d;
+            if (d < best_dist) {
+                best_dist = d;
+                best_city = i;
+            }
+        }
+
+        if (best_city < 0 || best_city == cur_port || cur_dist <= 15.0) {
+            // Current port is already the closest port -> auto-depart to sea & steer straight to target!
+            coord_nav_wx_ = target_wx;
+            coord_nav_wy_ = target_wy;
+            coord_nav_label_ = label;
+            coord_nav_stuck_ticks_ = 0;
+            coord_nav_avoid_ticks_ = 0;
+            coord_nav_waiting_ocean_ = true;
+            coord_nav_active_ = true;
+            queuePortQuickAction(3); // Auto supply & depart to ocean
+            return "depart:" + label;
+        } else {
+            // Sail via DH4PK's native pathfinder to the nearest discovered port first!
+            coord_nav_active_ = false;
+            coord_nav_waiting_ocean_ = false;
+            queueAutoSail(best_city);
+            return "port:" + readCityName(mem_, best_city);
+        }
+    }
+
+    return "err:항구 또는 해상 항해 중에만 보물 자동이동을 시작할 수 있습니다";
+}
+
+void Dk4Runner::cancelCoordAutoSail() {
+    coord_nav_active_ = false;
+    coord_nav_waiting_ocean_ = false;
+}
+
+std::string Dk4Runner::consumeCoordNavStatus() {
+    std::string s;
+    s.swap(coord_nav_status_);
+    return s;
 }
 
 void Dk4Runner::tickPhase4Modifiers() {

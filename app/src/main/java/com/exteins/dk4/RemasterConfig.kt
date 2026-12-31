@@ -93,6 +93,8 @@ class RemasterConfig(private val context: Context) {
     // Pillar 4: Phase 3 Strategy Hub & Tactical Sea Battle HUD
     var strategyHubEnabled: Boolean = true
     var tacticalBattleHudEnabled: Boolean = true
+    var cabinAutoAssignEnabled: Boolean = true
+    var treasureAutoSailEnabled: Boolean = true
 
     // Pillar 5: Phase 4 Mods, Canal, Balance, QoL Fixes, HD Pack, Chronicle & Sandbox
     var canalMode: Int = CANAL_OFF
@@ -159,6 +161,8 @@ class RemasterConfig(private val context: Context) {
 
         strategyHubEnabled = p.getBoolean("strategy_hub_enabled", true)
         tacticalBattleHudEnabled = p.getBoolean("tactical_battle_hud_enabled", true)
+        cabinAutoAssignEnabled = p.getBoolean("cabin_auto_assign_enabled", true)
+        treasureAutoSailEnabled = p.getBoolean("treasure_auto_sail_enabled", true)
 
         canalMode = p.getInt("canal_mode", CANAL_OFF).coerceIn(0, 2)
         canalUnlockedByGold = p.getBoolean("canal_unlocked_by_gold", false)
@@ -197,6 +201,8 @@ class RemasterConfig(private val context: Context) {
             .putBoolean("discovery_coord_hint_enabled", discoveryCoordHintEnabled)
             .putBoolean("strategy_hub_enabled", strategyHubEnabled)
             .putBoolean("tactical_battle_hud_enabled", tacticalBattleHudEnabled)
+            .putBoolean("cabin_auto_assign_enabled", cabinAutoAssignEnabled)
+            .putBoolean("treasure_auto_sail_enabled", treasureAutoSailEnabled)
             .putInt("canal_mode", canalMode)
             .putBoolean("canal_unlocked_by_gold", canalUnlockedByGold)
             .putInt("difficulty_mode", difficultyMode)
@@ -230,6 +236,8 @@ class RemasterConfig(private val context: Context) {
         extendedDiscoveryEnabled = true
         strategyHubEnabled = true
         tacticalBattleHudEnabled = true
+        cabinAutoAssignEnabled = true
+        treasureAutoSailEnabled = true
         canalMode = CANAL_OFF
         difficultyMode = DIFF_CLASSIC
         figureheadSwapEnabled = true
@@ -270,6 +278,8 @@ class RemasterConfig(private val context: Context) {
         discoveryCoordHintEnabled = false
         strategyHubEnabled = true
         tacticalBattleHudEnabled = false
+        cabinAutoAssignEnabled = false
+        treasureAutoSailEnabled = false
         canalMode = CANAL_OFF
         difficultyMode = DIFF_CLASSIC
         figureheadSwapEnabled = true
@@ -301,6 +311,8 @@ class RemasterConfig(private val context: Context) {
         discoveryCoordHintEnabled = false
         strategyHubEnabled = false
         tacticalBattleHudEnabled = false
+        cabinAutoAssignEnabled = false
+        treasureAutoSailEnabled = false
         canalMode = CANAL_OFF
         difficultyMode = DIFF_CLASSIC
         figureheadSwapEnabled = false

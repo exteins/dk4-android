@@ -91,6 +91,12 @@ public:
     void setIngameMenuFlags(int mask) { ingame_menu_flags_ = mask; }
     int consumeIngameMenuAction();
 
+    // v2.2.0 1-Tap Cabin Auto-Assign & Treasure Coordinate Auto-Sail
+    int applyCabinAssignments(const std::vector<std::pair<int, int>>& assignments);
+    std::string startCoordAutoSail(int target_wx, int target_wy, const std::string& label);
+    void cancelCoordAutoSail();
+    std::string consumeCoordNavStatus();
+
     StepStats stats() const;
     const std::string& lastError() const { return last_error_; }
     const std::string& faultMessage() const { return cpu_.fault_msg; }
@@ -140,6 +146,19 @@ private:
     bool sys_menu_hook_active_ = false;
     int info_injected_actions_[16] = {};
     int pending_ingame_menu_action_ = 0;
+
+    // v2.2.0 Treasure Coordinate Autopilot state
+    bool coord_nav_active_ = false;
+    bool coord_nav_waiting_ocean_ = false;
+    int coord_nav_wx_ = 0;
+    int coord_nav_wy_ = 0;
+    std::string coord_nav_label_;
+    std::string coord_nav_status_;
+    int coord_nav_last_wx_ = 0;
+    int coord_nav_last_wy_ = 0;
+    int coord_nav_stuck_ticks_ = 0;
+    int coord_nav_avoid_ticks_ = 0;
+    int coord_nav_avoid_sign_ = 1;
 
     // Live Ocean Status & Sail Widget observer state
     int live_food_ = -1;

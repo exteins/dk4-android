@@ -94,91 +94,94 @@ object StrategyDialogs {
         val equips: List<String>
     )
 
+    private data class FlagshipCabin(
+        val slot: Int,
+        val kind: Int,
+        var occupantId: Int
+    )
+
     private data class CabinRec(
+        val slot: Int,         // actual flagship cabin slot (0..30), or -1 if preview-only
         val cabin: String,
         val typeTag: String,
+        val officerId: Int,
         val officerName: String,
         val score: Int,
         val reason: String
     )
 
-    private fun computeCabinRecommendations(officers: List<OfficerInfo>, preset: Int): List<CabinRec> {
+    private fun cabinKindInfo(kind: Int): Triple<String, String, (OfficerInfo) -> Int> = when (kind) {
+        0 -> Triple("돛대 (조범·항속)", "A") { it.agi * 2 + it.str }
+        1 -> Triple("파수대 (망대·시야)", "A") { it.agi + it.luck + it.intel }
+        2 -> Triple("갑판 (생명·보조)", "A") { it.str * 2 + it.cha }
+        3 -> Triple("측량실 (자동항해·항속)", "B") { it.intel * 2 + it.spi }
+        4 -> Triple("조타실 (키·항속 핵심)", "A") { it.agi * 2 + it.str }
+        6 -> Triple("부관실 (명령·교섭)", "B") { it.cha * 2 + it.intel }
+        7 -> Triple("해병대기실 (백병전)", "A") { it.str * 2 + it.agi }
+        8 -> Triple("무장포대 (포격 화력)", "A") { it.agi * 2 + it.spi }
+        13 -> Triple("재목실 (목공·수리)", "A") { it.str * 2 + it.intel }
+        14 -> Triple("진료실 (의무·회복)", "B") { it.spi * 2 + it.intel }
+        15 -> Triple("조리실 (식량 절약)", "B") { it.cha + it.luck + it.spi }
+        17 -> Triple("사육실 (식량 보급)", "B") { it.cha + it.intel + it.luck }
+        18 -> Triple("예배실 (피로·재난 방지)", "B") { it.spi * 2 + it.cha }
+        19 -> Triple("참모실 (전술·함대방어)", "B") { it.intel * 2 + it.spi }
+        20 -> Triple("회계실 (시세·이익 UP)", "B") { it.intel * 2 + it.cha }
+        else -> Triple("선실 #$kind", "A") { it.str + it.agi + it.intel }
+    }
+
+    private fun computeCabinRecommendations(
+        officers: List<OfficerInfo>,
+        cabins: List<FlagshipCabin>,
+        regionalAdmirals: Set<Int>,
+        preset: Int
+    ): List<CabinRec> {
         if (officers.isEmpty()) return emptyList()
 
-        data class CabinSpec(
-            val name: String,
-            val typeTag: String,
-            val weight: Int,
-            val scorer: (OfficerInfo) -> Int
-        )
+        // Priority order of CabinKind IDs per preset
+        val kindPriority: List<Int> = when (preset) {
+            0 -> listOf(4, 3, 1, 0, 15, 13, 14, 6, 18, 20, 19, 8, 7, 17, 2)       // ⛵ 항속 특화
+            1 -> listOf(8, 7, 19, 4, 13, 14, 3, 1, 6, 0, 18, 15, 20, 2, 17)       // ⚔ 전투 특화
+            2 -> listOf(20, 6, 4, 3, 15, 18, 1, 17, 14, 13, 0, 19, 8, 7, 2)       // 💰 교역 특화
+            else -> listOf(4, 3, 8, 20, 1, 19, 13, 14, 0, 6, 7, 15, 18, 17, 2)    // ⚖ A/B 균형 육성
+        }
 
-        val specs = when (preset) {
-            0 -> listOf(
-                CabinSpec("조타실 (항속 핵심)", "A", 10) { it.agi * 2 + it.str },
-                CabinSpec("측량실 (자동항해·항속)", "B", 10) { it.intel * 2 + it.spi },
-                CabinSpec("망대 (시야·발견)", "A", 9) { it.agi + it.luck + it.intel },
-                CabinSpec("조리실 (식량 절약)", "B", 8) { it.cha + it.luck + it.spi },
-                CabinSpec("목공실 (내구 회복)", "A", 7) { it.str * 2 + it.intel },
-                CabinSpec("의무실 (피로·괴혈병)", "B", 7) { it.spi * 2 + it.intel },
-                CabinSpec("부관실 (명령 보조)", "B", 6) { it.cha * 2 + it.intel }
-            )
-            1 -> listOf(
-                CabinSpec("포격대 (포격 화력)", "A", 10) { it.agi * 2 + it.spi },
-                CabinSpec("돌격대 (백병전 핵심)", "A", 10) { it.str * 2 + it.agi },
-                CabinSpec("참모실 (전술·함대방어)", "B", 9) { it.intel * 2 + it.spi },
-                CabinSpec("조타실 (회피·기동)", "A", 9) { it.agi * 2 + it.str },
-                CabinSpec("목공실 (전투 중 수리)", "A", 8) { it.str * 2 + it.intel },
-                CabinSpec("의무실 (선원 회복)", "B", 8) { it.spi * 2 + it.intel },
-                CabinSpec("갑판·선장 보조", "A", 7) { it.str + it.cha + it.spi }
-            )
-            2 -> listOf(
-                CabinSpec("회계실 (시세·이익 UP)", "B", 10) { it.intel * 2 + it.cha },
-                CabinSpec("부관실 (교섭·할인)", "B", 9) { it.cha * 2 + it.intel },
-                CabinSpec("조타실 (항해 시간 단축)", "A", 9) { it.agi * 2 + it.str },
-                CabinSpec("측량실 (안전 자동항해)", "B", 9) { it.intel * 2 + it.spi },
-                CabinSpec("조리실 (장거리 보급)", "B", 8) { it.cha + it.luck + it.spi },
-                CabinSpec("예배실 (피로·재난 방지)", "B", 7) { it.spi * 2 + it.cha },
-                CabinSpec("망대 (해적 회피·발견)", "A", 6) { it.agi + it.luck + it.intel }
-            )
-            else -> listOf(
-                CabinSpec("조타실 (A경험치 육성)", "A", 10) { it.agi * 2 + it.str },
-                CabinSpec("측량실 (B경험치 육성)", "B", 10) { it.intel * 2 + it.spi },
-                CabinSpec("포격대 (A경험치 육성)", "A", 9) { it.agi + it.str + it.spi },
-                CabinSpec("회계실 (B경험치 육성)", "B", 9) { it.intel * 2 + it.cha },
-                CabinSpec("망대 (A경험치 육성)", "A", 8) { it.agi + it.luck + it.intel },
-                CabinSpec("참모실 (B경험치 육성)", "B", 8) { it.intel + it.spi * 2 },
-                CabinSpec("목공실 (A경험치 육성)", "A", 7) { it.str * 2 + it.intel },
-                CabinSpec("의무실 (B경험치 육성)", "B", 7) { it.spi * 2 + it.intel }
-            )
+        // Exclude protagonist (stays in 함장실 kind==5) & regional fleet admirals
+        val pool = officers.filter { !it.isProtag && it.id !in regionalAdmirals }
+        if (pool.isEmpty()) return emptyList()
+
+        // Build ordered list of real assignable flagship cabin slots (excluding 함장실 kind==5)
+        val realSlots = cabins.filter { it.kind != 5 }.sortedBy { c ->
+            val idx = kindPriority.indexOf(c.kind)
+            if (idx >= 0) idx else 99
         }
 
         val usedIds = HashSet<Int>()
         val result = ArrayList<CabinRec>()
-        val pool = officers.filter { !it.isProtag }.ifEmpty { officers }
 
-        for (spec in specs) {
+        for (cab in realSlots) {
             val candidates = pool.filter { it.id !in usedIds }
             if (candidates.isEmpty()) break
+            val (name, typeTag, scorer) = cabinKindInfo(cab.kind)
             val picked = candidates.maxByOrNull { o ->
-                var score = spec.scorer(o)
+                var score = scorer(o)
                 if (preset == 3) {
                     val total = (o.aExp + o.bExp).coerceAtLeast(1L)
                     val aRatio = o.aExp.toDouble() / total.toDouble()
-                    if (spec.typeTag == "A" && aRatio < 0.45) score += 80
-                    if (spec.typeTag == "B" && aRatio > 0.55) score += 80
+                    if (typeTag == "A" && aRatio < 0.45) score += 80
+                    if (typeTag == "B" && aRatio > 0.55) score += 80
                 }
                 score
             } ?: break
             usedIds.add(picked.id)
-            val baseScore = spec.scorer(picked) / 3
+            val baseScore = scorer(picked) / 3
             val reason = if (preset == 3) {
                 val tot = (picked.aExp + picked.bExp).coerceAtLeast(1L)
                 val aPct = ((picked.aExp * 100.0) / tot).roundToInt()
-                "현재 A:${aPct}% / B:${100 - aPct}% → ${spec.typeTag}계열 보강"
+                "현재 A:${aPct}% / B:${100 - aPct}% → ${typeTag}계열 보강"
             } else {
                 "적성 지수 $baseScore (체${picked.str}·민${picked.agi}·매${picked.cha}·지${picked.intel}·정${picked.spi})"
             }
-            result.add(CabinRec(spec.name, spec.typeTag, picked.name, baseScore, reason))
+            result.add(CabinRec(cab.slot, name, typeTag, picked.id, picked.name, baseScore, reason))
         }
         return result
     }
@@ -197,6 +200,18 @@ object StrategyDialogs {
         val fleetsArr = cmdObj.optJSONArray("fleets") ?: JSONArray()
         val officersArr = cmdObj.optJSONArray("officers") ?: JSONArray()
         val itemsArr = cmdObj.optJSONArray("items") ?: JSONArray()
+        val cabinsArr = cmdObj.optJSONArray("cabins") ?: JSONArray()
+        val regAdmArr = cmdObj.optJSONArray("regionalAdmirals") ?: JSONArray()
+
+        val flagshipCabins = ArrayList<FlagshipCabin>()
+        for (i in 0 until cabinsArr.length()) {
+            val c = cabinsArr.optJSONObject(i) ?: continue
+            flagshipCabins.add(FlagshipCabin(c.optInt("slot", -1), c.optInt("kind", -1), c.optInt("occ", -1)))
+        }
+        val regionalAdmirals = HashSet<Int>()
+        for (i in 0 until regAdmArr.length()) {
+            regionalAdmirals.add(regAdmArr.optInt(i, -1))
+        }
 
         val officers = ArrayList<OfficerInfo>()
         for (i in 0 until officersArr.length()) {
@@ -552,21 +567,70 @@ object StrategyDialogs {
                             }
                         }
 
-                        val recs = computeCabinRecommendations(officers, cabinPreset)
-                        listBox.addView(Dk4Theme.makeSectionHeader(activity, "🧭 추천 선실 배치 (${presetNames[cabinPreset]})", 2))
+                        val recs = computeCabinRecommendations(officers, flagshipCabins, regionalAdmirals, cabinPreset)
+                        val cabBySlot = flagshipCabins.associateBy { it.slot }
+                        val officerNameById = officers.associate { it.id to it.name }
+
+                        listBox.addView(Dk4Theme.makeSectionHeader(activity, "🧭 기함 추천 선실 배치 (${presetNames[cabinPreset]})", 2))
                         if (recs.isEmpty()) {
                             val empty = addCard(Dk4Theme.BG_CARD_ALT, Dk4Theme.BORDER_BRASS_DIM)
-                            empty.addView(Dk4Theme.makeBodyText(activity, "소속 항해사가 없습니다.", Dk4Theme.TEXT_MUTED, 11.5f))
+                            empty.addView(Dk4Theme.makeBodyText(activity, "배치할 본대 동료 항해사 또는 기함 선실이 없습니다.", Dk4Theme.TEXT_MUTED, 11.5f))
                             listBox.addView(empty)
                         } else {
                             val recCard = addCard(Dk4Theme.BG_CARD_EMERALD, Dk4Theme.BORDER_EMERALD)
                             for (r in recs) {
+                                val curOccId = cabBySlot[r.slot]?.occupantId ?: -1
+                                val curTag = when {
+                                    curOccId == r.officerId -> " ✓"
+                                    curOccId >= 0 -> " (현재: ${officerNameById[curOccId] ?: "타인"})"
+                                    else -> " (공석)"
+                                }
                                 recCard.addView(Dk4Theme.makeBodyText(
                                     activity,
-                                    "• ${r.cabin} → ${r.officerName}  (${r.reason})",
+                                    "• ${r.cabin} → ${r.officerName}$curTag  ·  ${r.reason}",
                                     Dk4Theme.TEXT_PRIMARY,
                                     11f
                                 ).apply { setPadding(0, dp(2), 0, dp(2)) })
+                            }
+                            if (config.cabinAutoAssignEnabled) {
+                                recCard.addView(
+                                    Dk4Theme.makeButton(
+                                        activity,
+                                        "⚡ 추천 배치 바로 적용 (${recs.size}명 · 주인공 함장실 유지)",
+                                        Dk4Theme.BtnStyle.GOLD,
+                                        11.5f, 10, 8
+                                    ) {
+                                        val slots = IntArray(recs.size) { recs[it].slot }
+                                        val charIds = IntArray(recs.size) { recs[it].officerId }
+                                        val applied = NativeBridge.nativeApplyCabinAssignments(slots, charIds)
+                                        if (applied > 0) {
+                                            for (c in flagshipCabins) {
+                                                if (c.kind != 5) c.occupantId = -1
+                                            }
+                                            for (r in recs) {
+                                                cabBySlot[r.slot]?.occupantId = r.officerId
+                                            }
+                                            Toast.makeText(
+                                                activity,
+                                                "✅ 기함 선실 추천 배치 완료! (${applied}명 배치 · 선원편성 화면에서 확인 가능)",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                            renderTab()
+                                        } else {
+                                            Toast.makeText(activity, "선실 배치를 적용하지 못했습니다 (게임 진입 후 시도해 주세요)", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    LinearLayout.LayoutParams(
+                                        LinearLayout.LayoutParams.MATCH_PARENT,
+                                        LinearLayout.LayoutParams.WRAP_CONTENT
+                                    ).apply { topMargin = dp(7) }
+                                )
+                            } else {
+                                recCard.addView(Dk4Theme.makeBodyText(
+                                    activity,
+                                    "※ 원터치 배치 적용이 OFF입니다 (🎛 리마스터 설정 → 편의·도감에서 ON 가능)",
+                                    Dk4Theme.TEXT_MUTED, 10f
+                                ).apply { setPadding(0, dp(4), 0, 0) })
                             }
                             listBox.addView(recCard)
                         }
@@ -589,10 +653,11 @@ object StrategyDialogs {
                                 if (o.isProtag) Dk4Theme.BG_CARD_GOLD else Dk4Theme.BG_CARD,
                                 if (o.isProtag) Dk4Theme.BORDER_GOLD_BRIGHT else Dk4Theme.BORDER_BRASS_DIM
                             )
-                            val icon = if (o.isProtag) "👑" else "⚓"
+                            val icon = if (o.isProtag) "👑" else if (o.id in regionalAdmirals) "🧭" else "⚓"
+                            val regTag = if (o.id in regionalAdmirals) "  [지방함대장]" else ""
                             card.addView(Dk4Theme.makeTitleText(
                                 activity,
-                                "$icon ${o.name}   Lv.${o.lv}   HP ${o.hp}",
+                                "$icon ${o.name}$regTag   Lv.${o.lv}   HP ${o.hp}",
                                 if (o.isProtag) Dk4Theme.TEXT_GOLD else Dk4Theme.TEXT_PRIMARY,
                                 12.5f
                             ))
@@ -671,6 +736,8 @@ object StrategyDialogs {
                                 val eqBy = it.optString("eqBy", "")
                                 val shop = it.optString("shop", "")
                                 val hasCoord = it.optBoolean("hasCoord", false)
+                                val wx = it.optInt("wx", 0)
+                                val wy = it.optInt("wy", 0)
                                 val lat10 = it.optInt("lat10", 0)
                                 val lon10 = it.optInt("lon10", 0)
                                 val sea = it.optInt("sea", 8)
@@ -711,9 +778,39 @@ object StrategyDialogs {
                                 )
                                 top.addView(Dk4Theme.makeBadge(activity, effectStr, 0xFF141820.toInt(), Dk4Theme.TEXT_SKY, stroke))
                                 card.addView(top)
-                                card.addView(Dk4Theme.makeBodyText(activity, locStr, Dk4Theme.TEXT_SECONDARY, 11f).apply {
-                                    setPadding(0, dp(3), 0, 0)
-                                })
+
+                                val canAutoNav = config.discoveryCoordHintEnabled &&
+                                    config.treasureAutoSailEnabled &&
+                                    hasCoord && !owned && wx > 0 && wy > 0
+
+                                if (canAutoNav) {
+                                    val botRow = LinearLayout(activity).apply {
+                                        orientation = LinearLayout.HORIZONTAL
+                                        gravity = Gravity.CENTER_VERTICAL
+                                        setPadding(0, dp(4), 0, 0)
+                                    }
+                                    botRow.addView(
+                                        Dk4Theme.makeBodyText(activity, locStr, Dk4Theme.TEXT_GOLD, 11f),
+                                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+                                    )
+                                    botRow.addView(Dk4Theme.makeButton(activity, "🧭 자동이동", Dk4Theme.BtnStyle.EMERALD, 10.5f, 10, 5) {
+                                        dismiss()
+                                        val res = NativeBridge.nativeStartCoordAutoSail(wx, wy, name)
+                                        val msg = when {
+                                            res.startsWith("ocean:") -> "🧭 [$name] 좌표로 해상 자동조타를 시작합니다! (방향키 조작 시 즉시 중단)"
+                                            res.startsWith("depart:") -> "⛵ 가장 가까운 항구에서 보급 출항 후 [$name] 좌표로 자동조타합니다!"
+                                            res.startsWith("port:") -> "⛵ [$name]에 가장 가까운 발견 항구 [${res.removePrefix("port:")}](으)로 자동항해 출발! 도착 후 다시 [자동이동]을 누르면 좌표까지 조타합니다"
+                                            res.startsWith("err:") -> res.removePrefix("err:")
+                                            else -> res
+                                        }
+                                        Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                                    })
+                                    card.addView(botRow)
+                                } else {
+                                    card.addView(Dk4Theme.makeBodyText(activity, locStr, Dk4Theme.TEXT_SECONDARY, 11f).apply {
+                                        setPadding(0, dp(3), 0, 0)
+                                    })
+                                }
                                 listBox.addView(card)
                             }
                         }

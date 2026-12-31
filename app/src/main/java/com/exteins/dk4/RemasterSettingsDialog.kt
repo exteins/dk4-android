@@ -396,6 +396,12 @@ object RemasterSettingsDialog {
                         addToggle("⚔ 전략 본부 (황금항로·지방함대·항해사·장비)", "황금 교역 항로, 지방함대 관제, 항해사 A/B 게이지, 208종 장비 비교", config.strategyHubEnabled) {
                             config.strategyHubEnabled = it
                         }
+                        addToggle("⚡ 전략본부 선실 추천 배치 원터치 적용", "항해사 탭에서 [추천 배치 바로 적용] 버튼으로 기함 선실에 즉시 배치", config.cabinAutoAssignEnabled) {
+                            config.cabinAutoAssignEnabled = it
+                        }
+                        addToggle("🧭 장비도감 보물 좌표 자동이동", "좌표 힌트 ON 상태에서 미보유 보물 카드의 [자동이동] 버튼으로 최단 항구·좌표 자동 조타", config.treasureAutoSailEnabled) {
+                            config.treasureAutoSailEnabled = it
+                        }
                         addToggle("⚔ 전술 해전 오버레이 HUD", "포격전·백병전·일기토 시 아군 vs 적 함선별 내구도·선원 실시간 표시", config.tacticalBattleHudEnabled) {
                             config.tacticalBattleHudEnabled = it
                         }

@@ -165,6 +165,7 @@ class MainActivity : Activity() {
     private var padVisible = true
     private var drawerExpanded = false
     @Volatile private var speedMult = 1
+    @Volatile private var coordNavActive = false
     private var bgmVolumePct = 80
     private var sfxVolumePct = 100
     private var bgmMuted = false
@@ -206,6 +207,19 @@ class MainActivity : Activity() {
                     Toast.makeText(this@MainActivity, display, Toast.LENGTH_LONG).show()
                 }
 
+                val coordNavMsg = NativeBridge.nativeConsumeCoordNavStatus()
+                if (coordNavMsg.isNotEmpty()) {
+                    coordNavActive = false
+                    val display = when {
+                        coordNavMsg.startsWith("arrived:") ->
+                            "✨ [${coordNavMsg.removePrefix("arrived:")}] 보물 좌표 도착! 해상 [탐색]을 눌러 보물을 획득하세요!"
+                        coordNavMsg.startsWith("canceled:") ->
+                            "🧭 ${coordNavMsg.removePrefix("canceled:")}"
+                        else -> coordNavMsg
+                    }
+                    Toast.makeText(this@MainActivity, display, Toast.LENGTH_LONG).show()
+                }
+
                 val gameStatusRaw = NativeBridge.nativeGetGameStatusJson()
                 val statusObj = try {
                     if (gameStatusRaw.isNotEmpty()) JSONObject(gameStatusRaw) else JSONObject()
@@ -222,6 +236,9 @@ class MainActivity : Activity() {
                 val oceanSearchSeq = statusObj.optInt("oceanSearchSeq", 0)
                 val lat10 = statusObj.optInt("lat10", 0)
                 val lon10 = statusObj.optInt("lon10", 0)
+
+                val coordNavObj = statusObj.optJSONObject("coordNav")
+                coordNavActive = (scene == "ocean" && coordNavObj?.optBoolean("active", false) == true)
 
                 lastPortId = portId
                 lastPortSeaArea = portSeaArea
@@ -482,6 +499,10 @@ class MainActivity : Activity() {
         pushPhase4NativeConfig()
         if (running.get()) {
             NativeBridge.nativeSetAutoSailTrim(remasterConfig.autoSailTrimEnabled)
+            if (!remasterConfig.treasureAutoSailEnabled && coordNavActive) {
+                NativeBridge.nativeCancelCoordAutoSail()
+                coordNavActive = false
+            }
         }
         applyAutoSailTrimUi()
         applyRemasterTogglesUi()
@@ -658,15 +679,23 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Non-touch-blocking Top-Center Sailing Proximity Radar & Safety Guard HUD pill. */
+    /** Non-touch-blocking Top-Center Sailing Proximity Radar & Safety Guard HUD pill (clickable while coord autopilot is active). */
     private fun buildSailingHudBanner(dp: (Int) -> Int) {
         sailingHudBanner = TextView(this).apply {
             setTextColor(0xFFEAF6FF.toInt())
             textSize = 10.5f
             gravity = Gravity.CENTER
-            maxWidth = dp(330)
+            maxWidth = dp(350)
             background = MobilePadUi.makeBg(this@MainActivity, 0xD60B1828.toInt(), 0xCC58C8E8.toInt(), radiusDp = 12f)
             setPadding(dp(10), dp(4), dp(10), dp(4))
+            setOnClickListener {
+                if (coordNavActive) {
+                    NativeBridge.nativeCancelCoordAutoSail()
+                    coordNavActive = false
+                    isClickable = false
+                    Toast.makeText(this@MainActivity, "🧭 보물 좌표 자동이동을 중단했습니다", Toast.LENGTH_SHORT).show()
+                }
+            }
             isClickable = false
             isFocusable = false
             visibility = View.GONE
@@ -686,6 +715,7 @@ class MainActivity : Activity() {
     private fun updateSailingHud(statusObj: JSONObject) {
         val scene = statusObj.optString("scene", "")
         if (scene != "ocean" && scene != "battle") {
+            sailingHudBanner.isClickable = false
             if (sailingHudBanner.visibility != View.GONE) {
                 sailingHudBanner.visibility = View.GONE
             }
@@ -715,6 +745,15 @@ class MainActivity : Activity() {
         } else {
             lastSafetyAlertKey = ""
         }
+
+        val coordNavObj = if (scene == "ocean") statusObj.optJSONObject("coordNav") else null
+        val navActive = coordNavObj?.optBoolean("active", false) == true
+        val navLine = if (navActive && coordNavObj != null) {
+            val navLabel = coordNavObj.optString("label", "보물 좌표")
+            val navDist = coordNavObj.optInt("dist10", 0) / 10.0
+            val navDir = coordNavObj.optString("dir", "")
+            String.format(Locale.US, "🧭 자동이동: %s · %s %.1f°  [탭하여 중단]", navLabel, navDir, navDist)
+        } else null
 
         var extInSearchRange = false
         val radarText = if (remasterConfig.radarEnabled && scene == "ocean" && (lat10 != 0 || lon10 != 0)) {
@@ -773,6 +812,7 @@ class MainActivity : Activity() {
 
         // Phase 3: Tactical Sea Battle Overlay HUD (아군 vs 적군 함선 내구도 · 선원 비교)
         if (scene == "battle" && remasterConfig.tacticalBattleHudEnabled) {
+            sailingHudBanner.isClickable = false
             fun formatFleetLine(tag: String, arr: org.json.JSONArray?): String? {
                 if (arr == null || arr.length() == 0) return null
                 var totCrew = 0
@@ -821,13 +861,19 @@ class MainActivity : Activity() {
             }
         }
 
-        if (warnings.isEmpty() && radarText == null) {
+        sailingHudBanner.isClickable = navActive
+
+        if (warnings.isEmpty() && radarText == null && navLine == null) {
             if (sailingHudBanner.visibility != View.GONE) sailingHudBanner.visibility = View.GONE
             return
         }
 
         val sb = StringBuilder()
+        if (navLine != null) {
+            sb.append(navLine)
+        }
         if (warnings.isNotEmpty()) {
+            if (sb.isNotEmpty()) sb.append("\n")
             sb.append("⚠️ ").append(warnings.joinToString(" · "))
         }
         if (radarText != null) {
@@ -840,6 +886,7 @@ class MainActivity : Activity() {
         }
         sailingHudBanner.background = when {
             warnings.isNotEmpty() -> MobilePadUi.makeBg(this, 0xE644161A.toInt(), 0xFFFF8866.toInt(), radiusDp = 12f)
+            navActive -> MobilePadUi.makeBg(this, 0xE6142A36.toInt(), 0xFFF4C858.toInt(), radiusDp = 12f)
             extInSearchRange -> MobilePadUi.makeBg(this, 0xE63D2B08.toInt(), 0xFFFFD860.toInt(), radiusDp = 12f)
             else -> MobilePadUi.makeBg(this, 0xD60B1C2E.toInt(), 0xCC68D8E8.toInt(), radiusDp = 12f)
         }
@@ -2548,6 +2595,13 @@ class MainActivity : Activity() {
             stickKeyboardMode && hypot(vStickX, vStickY) > 0.01f -> { dirX = vStickX; dirY = vStickY }
             stickKeyboardMode && hypot(hwStickX, hwStickY) > 0.01f -> { dirX = hwStickX; dirY = hwStickY }
         }
+        if (coordNavActive && (kotlin.math.abs(dirX) > 0.25f || kotlin.math.abs(dirY) > 0.25f)) {
+            coordNavActive = false
+            NativeBridge.nativeCancelCoordAutoSail()
+            runOnUiThread {
+                Toast.makeText(this, "🧭 수동 조타 감지 — 보물 좌표 자동이동 중단", Toast.LENGTH_SHORT).show()
+            }
+        }
         keyDirDriver.update(dirX, dirY)
 
         // 2) Virtual mouse cursor movement
@@ -3197,10 +3251,22 @@ class MainActivity : Activity() {
             KeyEvent.KEYCODE_F3 -> { if (down && !isRepeat) NativeBridge.nativeSwitchMenu(VK_F3); return true }
             KeyEvent.KEYCODE_F4 -> { if (down && !isRepeat) NativeBridge.nativeSwitchMenu(VK_F4); return true }
             KeyEvent.KEYCODE_F5 -> { if (down && !isRepeat) NativeBridge.nativeSwitchMenu(VK_F5); return true }
-            KeyEvent.KEYCODE_NUMPAD_8 -> { if (!isRepeat) NativeBridge.nativeKey(0x68, down); return true }
-            KeyEvent.KEYCODE_NUMPAD_2 -> { if (!isRepeat) NativeBridge.nativeKey(0x62, down); return true }
-            KeyEvent.KEYCODE_NUMPAD_4 -> { if (!isRepeat) NativeBridge.nativeKey(0x64, down); return true }
-            KeyEvent.KEYCODE_NUMPAD_6 -> { if (!isRepeat) NativeBridge.nativeKey(0x66, down); return true }
+            KeyEvent.KEYCODE_NUMPAD_8 -> {
+                if (down && !isRepeat && coordNavActive) { coordNavActive = false; NativeBridge.nativeCancelCoordAutoSail() }
+                if (!isRepeat) NativeBridge.nativeKey(0x68, down); return true
+            }
+            KeyEvent.KEYCODE_NUMPAD_2 -> {
+                if (down && !isRepeat && coordNavActive) { coordNavActive = false; NativeBridge.nativeCancelCoordAutoSail() }
+                if (!isRepeat) NativeBridge.nativeKey(0x62, down); return true
+            }
+            KeyEvent.KEYCODE_NUMPAD_4 -> {
+                if (down && !isRepeat && coordNavActive) { coordNavActive = false; NativeBridge.nativeCancelCoordAutoSail() }
+                if (!isRepeat) NativeBridge.nativeKey(0x64, down); return true
+            }
+            KeyEvent.KEYCODE_NUMPAD_6 -> {
+                if (down && !isRepeat && coordNavActive) { coordNavActive = false; NativeBridge.nativeCancelCoordAutoSail() }
+                if (!isRepeat) NativeBridge.nativeKey(0x66, down); return true
+            }
         }
         return false
     }
